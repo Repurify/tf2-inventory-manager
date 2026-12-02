@@ -2224,7 +2224,10 @@ impl App {
                 }
                 None => self.page_hover = None,
             }
-        } else {
+        } else if editable {
+            // Only the editable panel owns the hover timer. In side-by-side the read-only
+            // panel is drawn first, and clearing the timer here restarted it every frame,
+            // so a drag could never sit on a page button long enough to flip the page.
             self.page_hover = None;
         }
 
