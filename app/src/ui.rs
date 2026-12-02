@@ -1153,17 +1153,19 @@ impl eframe::App for App {
                             }
                         });
 
-                    ui.checkbox(&mut self.filters.craftable_only, "craftable");
-                    ui.checkbox(&mut self.filters.tradable_only, "tradable");
-                    ui.checkbox(&mut self.filters.halloween_only, "holiday");
-                    ui.checkbox(&mut self.filters.hide_dupes, "HIDE DUPLICATE WEAPONS")
-                        .on_hover_text(
-                            egui::RichText::new(
+                    labelled_check(ui, &mut self.filters.craftable_only, "CRAFTABLE");
+                    labelled_check(ui, &mut self.filters.tradable_only, "TRADABLE");
+                    labelled_check(ui, &mut self.filters.halloween_only, "HOLIDAY");
+                    labelled_check(ui, &mut self.filters.hide_dupes, "HIDE DUPLICATE WEAPONS").on_hover_ui(|ui| {
+                            paint_text(
+                                ui,
                                 "SHOWS ONE COPY OF EACH UNIQUE WEAPON; KEEPS THE UNCRAFTABLE / UNTRADABLE COPY",
-                            )
-                            .size(11.0),
-                        );
-                    ui.checkbox(&mut self.filters.rarity, "rarity borders");
+                                11.0,
+                                egui::Color32::from_rgb(235, 226, 202),
+                                320.0,
+                            );
+                        });
+                    labelled_check(ui, &mut self.filters.rarity, "RARITY BORDERS");
 
                     ui.separator();
                     // The button selects whatever passes the filters above, so name it after
@@ -1214,7 +1216,7 @@ impl eframe::App for App {
                     );
                     if ui
                         .add_enabled(has_sel, egui::Button::new("TO PAGE"))
-                        .on_hover_text(egui::RichText::new("MOVE THE SELECTED ITEMS TO THE PAGE IN THE BOX ON THE LEFT").size(11.0))
+                        .on_hover_ui(|ui| paint_text(ui, "MOVE THE SELECTED ITEMS TO THE PAGE IN THE BOX ON THE LEFT", 11.0, egui::Color32::from_rgb(235, 226, 202), 300.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1226,7 +1228,7 @@ impl eframe::App for App {
                     }
                     if ui
                         .add_enabled(!has_sel, egui::Button::new("COMPACT BAG"))
-                        .on_hover_text(egui::RichText::new("PULL EVERY ITEM FORWARD SO THERE ARE NO GAPS").size(11.0))
+                        .on_hover_ui(|ui| paint_text(ui, "PULL EVERY ITEM FORWARD SO THERE ARE NO GAPS", 11.0, egui::Color32::from_rgb(235, 226, 202), 300.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1264,14 +1266,19 @@ impl eframe::App for App {
                     }
                     // sort direction. It used to say "desc", which reads as "description" -
                     // descriptions come from the item tooltip, this only flips the sort order.
-                    ui.checkbox(&mut self.sort_desc, "descending").on_hover_text(
-                        egui::RichText::new("SORT DIRECTION: HIGHEST/LAST FIRST. APPLIES TO BOTH SORT BUTTONS")
-                            .size(11.0),
-                    );
+                    labelled_check(ui, &mut self.sort_desc, "DESCENDING").on_hover_ui(|ui| {
+                        paint_text(
+                            ui,
+                            "SORT DIRECTION: HIGHEST/LAST FIRST. APPLIES TO BOTH SORT BUTTONS",
+                            11.0,
+                            egui::Color32::from_rgb(235, 226, 202),
+                            300.0,
+                        );
+                    });
                     ui.separator();
                     if ui
                         .button("Dedupe uniques")
-                        .on_hover_text(egui::RichText::new("ONE COPY OF EACH DISTINCT UNIQUE WEAPON AT THE END; CRAFTABLE+TRADEABLE DUPLICATES TO THE FRONT").size(11.0))
+                        .on_hover_ui(|ui| paint_text(ui, "ONE COPY OF EACH DISTINCT UNIQUE WEAPON AT THE END; CRAFTABLE+TRADEABLE DUPLICATES TO THE FRONT", 11.0, egui::Color32::from_rgb(235, 226, 202), 340.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1460,6 +1467,73 @@ fn gear_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
     resp.on_hover_text(
         egui::RichText::new("SETTINGS: LAYOUT, HOUSEKEEPING").size(11.0),
     )
+}
+
+
+/// Draw wrapped text through the painter instead of through a widget.
+///
+/// Widget text (`Checkbox` labels, `on_hover_text`, `SelectableLabel`) is laid out with a
+/// text style, and for wide glyphs the resulting quad does not match the atlas entry it
+/// samples - the W comes out as a dense hatch. `Painter::text` is the path the backpack
+/// labels already use, and it renders the same glyph correctly.
+fn paint_text(ui: &mut egui::Ui, text: &str, size: f32, colour: egui::Color32, wrap: f32) {
+    let font = egui::FontId::proportional(size);
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), font, colour, wrap);
+    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    ui.painter().galley(rect.min, galley, colour);
+}
+
+/// TF2-style checkbox: painted box, tick and label - none of it through widget text.
+fn labelled_check(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
+    let text_colour = egui::Color32::from_rgb(220, 212, 190);
+    let box_w = 14.0;
+    let gap = 6.0;
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), text_colour);
+    let size = egui::vec2(box_w + gap + galley.size().x, galley.size().y.max(box_w));
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let col = if resp.hovered() {
+        egui::Color32::from_rgb(235, 226, 202)
+    } else {
+        egui::Color32::from_rgb(170, 161, 137)
+    };
+    let b = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - box_w * 0.5),
+        egui::vec2(box_w, box_w),
+    );
+    let p = ui.painter();
+    p.rect_filled(b, 2.0, egui::Color32::from_rgb(30, 27, 25));
+    p.rect_stroke(
+        b,
+        2.0,
+        egui::Stroke::new(1.0, col),
+        egui::StrokeKind::Inside,
+    );
+    if *value {
+        let c = b.center();
+        let tick = egui::Color32::from_rgb(207, 106, 50);
+        p.line_segment(
+            [egui::pos2(c.x - 4.0, c.y + 0.5), egui::pos2(c.x - 1.5, c.y + 3.5)],
+            egui::Stroke::new(2.0, tick),
+        );
+        p.line_segment(
+            [egui::pos2(c.x - 1.5, c.y + 3.5), egui::pos2(c.x + 4.5, c.y - 3.5)],
+            egui::Stroke::new(2.0, tick),
+        );
+    }
+    p.galley(
+        egui::pos2(b.right() + gap, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_colour,
+    );
+    if resp.clicked() {
+        *value = !*value;
+    }
+    resp
 }
 
 impl App {
