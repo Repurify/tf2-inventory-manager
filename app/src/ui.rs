@@ -359,9 +359,7 @@ impl Filters {
         if self.hide_dupes && self.hidden_dupes.contains(&i.id) {
             return false;
         }
-        if self.missing_only && !self.unplaced_items.contains(&i.id) {
-            return false;
-        }
+
         let text = self.text.to_lowercase();
         if !text.is_empty() && !i.name.to_lowercase().contains(&text) {
             return false;
