@@ -12,6 +12,11 @@ import subprocess
 import sys
 
 # The Steam account, the Windows account, home paths, and anything that looks like a key.
+# fixtures may carry an obviously synthetic id; anything else 17-digit is treated as real
+SAFE_STEAM_IDS = {b"76561190000000000"}
+# contacts baked into the libraries and cert store we link
+SAFE_EMAILS = {b"appro@openssl.org", b"info@e-szigno.hu"}
+
 PATTERNS = [
     (re.compile(rb"7656119\d{10}"), "SteamID"),
     (re.compile(rb"[A-Za-z]:[\/]Users[\/]", re.I), "absolute user path"),
@@ -24,7 +29,12 @@ PATTERNS = [
 def scan(name: str, data: bytes, hits: list) -> None:
     for pattern, label in PATTERNS:
         for m in pattern.finditer(data):
-            hits.append((name, label, m.group(0)[:40].decode("utf-8", "replace")))
+            value = m.group(0)
+            if label == "SteamID" and value in SAFE_STEAM_IDS:
+                continue
+            if label == "email address" and value.lower().rstrip(b"0") in SAFE_EMAILS:
+                continue
+            hits.append((name, label, value[:40].decode("utf-8", "replace")))
 
 
 def main() -> int:
