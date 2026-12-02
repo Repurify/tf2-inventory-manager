@@ -620,7 +620,7 @@ fn pager(ui: &mut egui::Ui, page: &mut u32, pages: u32, occ: &[u32], width: f32,
                     *page = p;
                 }
                 if n > 0 {
-                    resp.on_hover_text(format!("{n} items"));
+                    resp.on_hover_text(egui::RichText::new(format!("{n} items")).size(11.0));
                 }
             }
         });
@@ -1111,7 +1111,7 @@ impl eframe::App for App {
                     );
                     if ui
                         .add_enabled(has_sel, egui::Button::new("TO PAGE"))
-                        .on_hover_text("move the selected items to the page in the box on the left")
+                        .on_hover_text(egui::RichText::new("move the selected items to the page in the box on the left").size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1123,7 +1123,7 @@ impl eframe::App for App {
                     }
                     if ui
                         .add_enabled(!has_sel, egui::Button::new("COMPACT BAG"))
-                        .on_hover_text("pull every item forward so there are no gaps")
+                        .on_hover_text(egui::RichText::new("pull every item forward so there are no gaps").size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1135,11 +1135,11 @@ impl eframe::App for App {
                     let sort_all = !has_sel;
                     if ui
                         .button(if sort_all { "Sort all class > slot > name" } else { "Sort class > slot > name" })
-                        .on_hover_text(if sort_all {
+                        .on_hover_text(egui::RichText::new(if sort_all {
                             "sort the whole bag (nothing selected)"
                         } else {
                             "sort the selection in place"
-                        })
+                        }).size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1163,7 +1163,7 @@ impl eframe::App for App {
                     ui.separator();
                     if ui
                         .button("Dedupe uniques")
-                        .on_hover_text("one copy of each distinct Unique weapon at the end; craftable+tradeable duplicates to the front")
+                        .on_hover_text(egui::RichText::new("one copy of each distinct Unique weapon at the end; craftable+tradeable duplicates to the front").size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
