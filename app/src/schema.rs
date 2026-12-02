@@ -368,6 +368,12 @@ impl Schema {
     pub fn load_tokens(&mut self, path: &Path) -> Result<usize> {
         let bytes = std::fs::read(path)
             .with_context(|| format!("reading {}", path.display()))?;
+        self.load_tokens_bytes(&bytes)
+    }
+
+    /// Tokens straight from bytes, so they can come out of the game's VPK when the .txt is
+    /// not where we expect it (a Steam library on another drive, a standalone exe).
+    pub fn load_tokens_bytes(&mut self, bytes: &[u8]) -> Result<usize> {
         let text = if bytes.starts_with(&[0xFF, 0xFE]) {
             let units: Vec<u16> = bytes[2..]
                 .chunks_exact(2)

@@ -808,22 +808,17 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
         None => quality_label(it.quality).to_uppercase(),
     };
     // A skin replaces the item name in the cell, so the weapon type belongs here.
-    let kind_line = if !it.weapon.is_empty() && it.weapon != it.name {
-        format!(
-            "{quality} - {} - {} - {} - SLOT {}",
-            it.weapon.to_uppercase(),
-            it.class.to_uppercase(),
-            it.slot.to_uppercase(),
-            slot
-        )
-    } else {
-        format!(
-            "{quality} - {} - {} - SLOT {}",
-            it.class.to_uppercase(),
-            it.slot.to_uppercase(),
-            slot
-        )
-    };
+    // skip empty fields: a tool has no slot, and "ALL-CLASS -- - SLOT 246" reads broken
+    let mut parts: Vec<String> = vec![quality, it.class.to_uppercase()];
+    if !it.weapon.is_empty() && it.weapon != it.name {
+        parts.insert(1, it.weapon.to_uppercase());
+    }
+    if !it.slot.is_empty() {
+        parts.push(it.slot.to_uppercase());
+    }
+    parts.retain(|p| !p.trim().is_empty() && p.trim() != "-");
+    parts.push(format!("SLOT {slot}"));
+    let kind_line = parts.join(" - ");
     ui.label(
         egui::RichText::new(kind_line)
             .size(11.0)

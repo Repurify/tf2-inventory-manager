@@ -129,9 +129,15 @@ pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Clas
     let tradable =
         always_tradable || (!cannot_trade && !waiting_to_trade && !locked_quality && item.origin != 1);
 
-    // craftability is its own flag ("never craftable" 449); it is not the same as being
-    // untradable - plenty of untradable items are still craftable, and vice versa
-    let craftable = !has_attr(item, attrs.cannot_craft);
+    // Craftable needs a recipe *and* no "never craftable" (449). A weapon or a hat has a
+    // craft_class; tools like the Soul Gargoyle, keys and crates have none, which is why
+    // they cannot be crafted even when nothing flags them.
+    // either field marks a recipe: stock weapons carry craft_material_type "weapon" with an
+    // empty craft_class, while tools like the Soul Gargoyle have neither
+    let has_recipe = def
+        .map(|d| !d.craft_class.is_empty() || !d.craft_material_type.is_empty())
+        .unwrap_or(false);
+    let craftable = has_recipe && !has_attr(item, attrs.cannot_craft);
 
     // marketable needs the item to be tradable first, and "is marketable" = 0 vetoes it
     let marketable_flag = attr_value(item, attrs.marketable).unwrap_or(1);
@@ -373,7 +379,7 @@ mod tests {
 
     #[test]
     fn conditions_compose() {
-        let schema = Schema {
+        let mut schema = Schema {
             items: Default::default(),
             by_key: Default::default(),
             spell_by_attr: Default::default(),
@@ -383,6 +389,15 @@ mod tests {
             paint_grades: Default::default(),
             paintkit_to_def: Default::default(),
         };
+        // give the stub a weapon def so the recipe check has something to look at
+        schema.items.insert(
+            13,
+            crate::schema::ItemDef {
+                defindex: 13,
+                craft_class: "weapon".into(),
+                ..Default::default()
+            },
+        );
         let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, tradable_after: None, marketable: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None, kill_eater: None, kill_eater_score: None, strange_parts: [(None, None); 3], spell_attrs: Vec::new() };
         let it = item(13, QUALITY_UNIQUE, 0, vec![(2025, 2)]);
         let c = classify(&it, &schema, &attrs);
@@ -426,9 +441,10 @@ mod tests {
         assert!(!c.tradable, "giftapult cannot be traded");
 
         // a plain unique weapon with no flags is both
+        // no schema def in this stub, so no recipe: not craftable, but still tradable
         let plain = item(205, 6, 0, vec![]);
         let c = classify(&plain, &schema, &attrs);
-        assert!(c.craftable);
+        assert!(!c.craftable, "no recipe in a stub schema");
         assert!(c.tradable);
     }
 
@@ -522,12 +538,13 @@ mod tests {
         let c = classify(&locked, &schema, &attrs);
         assert!(c.tradable, "still tradable");
         assert!(!c.marketable, "2028 = 0 vetoes the market");
-        assert!(c.craftable, "unmarketable does not make it uncraftable");
+        assert!(!c.craftable, "a stub schema has no recipe");
 
         // plain weapon: all three
         let plain = item(205, 6, 0, vec![]);
         let c = classify(&plain, &schema, &attrs);
-        assert!(c.tradable && c.marketable && c.craftable);
+        assert!(c.tradable && c.marketable);
+        assert!(!c.craftable, "no def in the stub schema means no recipe");
     }
 
 }

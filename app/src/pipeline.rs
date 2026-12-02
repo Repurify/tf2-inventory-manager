@@ -137,15 +137,46 @@ pub fn token_paths() -> Vec<std::path::PathBuf> {
 }
 
 fn apply_localization(schema: &mut Schema) {
-    for p in token_paths() {
-        let p = p.as_path();
-        if p.exists() {
-            if let Err(e) = schema.load_tokens(p) {
-                eprintln!("localization failed: {e:#}");
-            }
-            break;
+    // The game directory we are actually running next to is the one that matters: the
+    // steam_api64.dll we loaded points straight at it. Guessing drives missed libraries
+    // like "E:/SteamLibrary/steamapps/common/Team Fortress 2", and without these tokens
+    // every name falls back to the schema's internal label ("CI Bar C").
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(tf) = crate::icons::tf_dir() {
+        let resource = tf.join("resource");
+        candidates.push(resource.join("tf_english.txt"));
+        if let Ok(rd) = std::fs::read_dir(&resource) {
+            let mut others: Vec<std::path::PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("tf_") && n.ends_with(".txt"))
+                })
+                .collect();
+            others.sort();
+            candidates.extend(others);
         }
     }
+    if std::env::var_os("TF_NAMES_FROM_VPK").is_none() {
+        candidates.extend(token_paths());
+    }
+
+    for p in candidates {
+        if !p.exists() {
+            continue;
+        }
+        match schema.load_tokens(&p) {
+            Ok(n) if n > 0 => {
+                eprintln!("[names] {n} tokens from {}", p.display());
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[names] {} failed: {e:#}", p.display()),
+        }
+    }
+    eprintln!("[names] no localisation found, item names will be raw");
 }
 
 /// Schema straight from the on-disk cache — no Steam session needed, so `def`,
@@ -1056,6 +1087,81 @@ mod info_tests {
                 .any(|l| l == "HALLOWEEN: EXORCISM (SPELL ONLY ACTIVE DURING EVENT)"),
             "{lines:?}"
         );
+    }
+
+    /// Craftability comes from the recipe: a tool like the Soul Gargoyle has no craft_class,
+    /// so it is not craftable even though nothing flags it.
+    #[test]
+    fn tools_are_not_craftable_but_weapons_are() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let tool = raw(5826, 1, vec![(214, 13656)]);
+        let c = rules::classify(&tool, &schema, &attrs);
+        println!("tool: craftable={} tradable={} marketable={}", c.craftable, c.tradable, c.marketable);
+        assert!(!c.craftable, "Soul Gargoyle has no recipe");
+
+        for d in [5021u32, 5022, 5888, 5978, 5781, 115, 261, 167] {
+            if let Some(def) = schema.get(d) {
+                println!(
+                    "def {d}: craft_class={:?} craft_material={:?} class={:?}",
+                    def.craft_class, def.craft_material_type, def.item_class
+                );
+            }
+        }
+        let gun = raw(201, 1, vec![]);
+        let c = rules::classify(&gun, &schema, &attrs);
+        assert!(c.craftable, "a weapon has a recipe");
+    }
+
+    /// Print the three flags for every distinct def in the live bag, so wrong ones stand out.
+    #[test]
+    fn flags_for_the_real_bag() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let Ok(raw) = std::fs::read_to_string("../../_release/dump.json") else { return };
+        let raw = raw.replace(",
+]", "
+]");
+        let parsed: serde_json::Value = match serde_json::from_str(&raw) { Ok(v) => v, Err(_) => return };
+        let mut seen: std::collections::BTreeMap<u32, String> = Default::default();
+        for item in parsed["items"].as_array().cloned().unwrap_or_default() {
+            let def = item["def"].as_u64().unwrap_or(0) as u32;
+            let attrs_list: Vec<(u32, u32)> = item["attrs"].as_array().cloned().unwrap_or_default()
+                .iter().filter_map(|a| Some((a[0].as_u64()? as u32, a[1].as_u64()? as u32))).collect();
+            let mut it = rawitem(def, attrs_list);
+            it.quality = item["quality"].as_u64().unwrap_or(6) as u32;
+            let c = rules::classify(&it, &schema, &attrs);
+            seen.entry(def).or_insert_with(|| format!(
+                "{:22} craft={} trade={} mkt={}",
+                c.name, c.craftable, c.tradable, c.marketable
+            ));
+        }
+        for (def, line) in &seen { println!("{def:>6} {line}"); }
+    }
+
+    fn rawitem(def: u32, attrs: Vec<(u32, u32)>) -> crate::inventory::Item {
+        crate::inventory::Item {
+            id: 1, position: 1, inventory: 0, def_index: def, quality: 6, level: 1,
+            quantity: 1, flags: 0, origin: 0, in_use: false, style: 0,
+            custom_name: String::new(), attributes: attrs,
+        }
+    }
+
+    /// With no .txt on disk the names must still come out right, straight from the VPK.
+    #[test]
+    fn names_can_come_from_the_vpk() {
+        std::env::set_var("TF_NAMES_FROM_VPK", "1");
+        let schema = load_cached_schema();
+        std::env::remove_var("TF_NAMES_FROM_VPK");
+        let Ok(schema) = schema else { return };
+        if let Some(d) = schema.get(5002) {
+            println!("5002 = {:?}", schema.display(d));
+            assert_eq!(schema.display(d), "Refined Metal");
+        }
+        if let Some(d) = schema.get(5021) {
+            println!("5021 = {:?}", schema.display(d));
+            assert_eq!(schema.display(d), "Mann Co. Supply Crate Key");
+        }
     }
 
 }
