@@ -471,8 +471,18 @@ impl Editor {
             .unwrap_or(0);
         // an item with no known position cannot keep its place - pack in that case too
         let all_known = ids.iter().all(|id| self.source_slot(*id).is_some());
-        let keep_shape =
-            self.remember_layout && all_known && raw_span < SLOTS_PER_PAGE as i64;
+        // Keep the shape when the selection is a block, however many pages it covers: a
+        // selection that fills pages 6-11 spans 300 slots but has no gaps, and packing it
+        // would still be right - except that the gaps rule below used to reject it.
+        let distinct: std::collections::HashSet<u32> = ids
+            .iter()
+            .filter_map(|id| self.source_slot(*id))
+            .collect();
+        let dense = !distinct.is_empty()
+            && (raw_span + 1) as f64 <= distinct.len() as f64 * 1.2;
+        let keep_shape = self.remember_layout
+            && all_known
+            && (raw_span < SLOTS_PER_PAGE as i64 || dense);
         let offset_of = |e: &Self, id: u64| -> i64 {
             if keep_shape {
                 let src = e.source_slot(id).unwrap_or(anchor_slot) as i64;
@@ -525,34 +535,66 @@ impl Editor {
             .collect();
         targets.sort_by_key(|(slot, _)| *slot);
 
-        let mut next = self.layout.clone();
-        for (_, id) in &targets {
-            if let Some(slot) = next.iter().find(|(_, v)| *v == id).map(|(s, _)| *s) {
-                next.remove(&slot);
+        // Items arriving from CURRENT have no plan slot to vacate, so anything they land on
+        // has nowhere to go and used to be dumped in the first free slot (the empty pages
+        // the user had just made). When the selection is incoming and a target is taken,
+        // fill the free slots in reading order instead - nothing unselected ever moves.
+        let before_probe: std::collections::HashSet<u64> = self.layout.values().copied().collect();
+        let incoming = ids.iter().all(|id| !before_probe.contains(id));
+        if incoming {
+            let blocked = targets
+                .iter()
+                .any(|(slot, _)| self.layout.contains_key(&(*slot).max(1)));
+            if blocked {
+                let mut free: Vec<u32> = (start_slot..=self.slots)
+                    .filter(|s| !self.layout.contains_key(s))
+                    .collect();
+                if free.len() < ids.len() {
+                    free.extend((1..start_slot).filter(|s| !self.layout.contains_key(s)));
+                }
+                if free.len() >= ids.len() {
+                    let mut next = self.layout.clone();
+                    for (id, slot) in ids.iter().zip(free.iter()) {
+                        next.insert(*slot, *id);
+                    }
+                    self.layout = next;
+                    return;
+                }
             }
         }
 
-        // Place by swap, not by pushing: the old "carry" loop moved the occupant one slot
-        // on and repeated, so dropping a filtered selection into a full bag shifted every
-        // remaining item by one - the whole backpack appeared to move. Whoever is sitting
-        // on a target takes a slot freed by the moved items instead.
-        let vacated: Vec<u32> = targets
-            .iter()
-            .filter_map(|(_, id)| next.iter().find(|(_, v)| *v == id).map(|(s, _)| *s))
-            .collect();
-        let mut freed = vacated.into_iter();
-        let mut displaced: Vec<u64> = Vec::new();
-        for (target, id) in targets {
-            if let Some(existing) = next.remove(&target.max(1)) {
-                displaced.push(existing);
+        // Where everything sat before the move. The old code read this *after* deleting the
+        // selected items, so the "vacated" list was always empty and every displaced item was
+        // thrown at the first free slot anywhere - items "came out of nowhere".
+        let before: std::collections::HashMap<u64, u32> =
+            self.layout.iter().map(|(slot, id)| (*id, *slot)).collect();
+        let mut next = self.layout.clone();
+        let mut freed: Vec<u32> = Vec::new();
+        for (_, id) in &targets {
+            if let Some(slot) = before.get(id).copied() {
+                next.remove(&slot);
+                freed.push(slot);
             }
-            next.insert(target.max(1), id);
         }
-        for occupant in displaced {
-            let home = freed
-                .by_ref()
-                .find(|s| !next.contains_key(s))
-                .or_else(|| (1..=self.slots).find(|s| !next.contains_key(s)));
+        freed.sort_unstable();
+
+        // Place the selection, collecting whoever was sitting on those slots.
+        let mut displaced: Vec<(u32, u64)> = Vec::new();
+        for (target, id) in targets {
+            let at = target.max(1);
+            if let Some(existing) = next.remove(&at) {
+                displaced.push((before.get(&existing).copied().unwrap_or(at), existing));
+            }
+            next.insert(at, id);
+        }
+        // Displaced items take the slots the selection freed, in slot order, so a block that
+        // slides forward swaps with the block it lands on instead of scattering.
+        displaced.sort_unstable();
+        // collected up front: the closure would hold `next` borrowed while it is written
+        let free_slots: Vec<u32> = freed.into_iter().filter(|s| !next.contains_key(s)).collect();
+        let mut homes = free_slots.into_iter();
+        for (_, occupant) in displaced {
+            let home = homes.next().or_else(|| (1..=self.slots).find(|s| !next.contains_key(s)));
             if let Some(slot) = home {
                 next.insert(slot, occupant);
             }
@@ -1494,6 +1536,76 @@ mod tests {
         let mut got: Vec<u64> = e.selection.iter().copied().collect();
         got.sort();
         assert_eq!(got, vec![1, 2, 3, 4, 5]);
+    }
+
+    /// The reported case: a block that fills pages 6-11 dragged forward by exactly one page
+    /// inside a full plan. Only the items at the far end of the target range are displaced,
+    /// and they take the slots the block vacated - in order, nothing invented, nothing lost.
+    #[test]
+    fn a_multi_page_block_shifts_one_page_and_swaps_with_the_tail() {
+        let mut e = editor((1..=600u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.overflow = crate::settings::MoveOverflow::Wrap;
+        e.selection = (251..=550u64).collect();
+        e.dragging = Some(251);
+        e.move_selection_to(301);
+
+        assert_eq!(e.layout.len(), 600, "nothing lost, nothing duplicated");
+        let mut seen: Vec<u64> = e.layout.values().copied().collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 600, "every id appears exactly once");
+
+        // the block itself simply moved one page forward
+        for offset in 0..300u32 {
+            assert_eq!(e.layout.get(&(301 + offset)).copied(), Some(u64::from(251 + offset)), "slot {offset}");
+        }
+        // what it landed on (551..600) took the vacated head of the block, in order
+        for offset in 0..50u32 {
+            assert_eq!(e.layout.get(&(251 + offset)).copied(), Some(u64::from(551 + offset)), "tail slot {offset}");
+        }
+        // everything before the block never moved
+        for slot in 1..=250u32 {
+            assert_eq!(e.layout.get(&slot).copied(), Some(u64::from(slot)), "slot {slot} must not move");
+        }
+    }
+
+    /// Second report: items dragged out of CURRENT onto a plan whose target slots are taken.
+    /// The items have no plan slot to vacate, so nothing unselected may be displaced - they
+    /// used to be dumped into whatever was free, which looked like crates teleporting into
+    /// the empty pages.
+    #[test]
+    fn arriving_items_fill_free_space_and_leave_the_occupants_alone() {
+        let mut e = editor((1001..=1004u64).map(|i| item(i, 205, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        // the plan holds only those four, on the first slots of page 2
+        e.layout.clear();
+        for (n, id) in (1001..=1004u64).enumerate() {
+            e.layout.insert(51 + n as u32, id);
+        }
+        // ten items still sitting in CURRENT, so they have no planned position
+        e.current = (1..=10u64).map(|i| (i as u32, i)).collect();
+        e.items.clear();
+        for (slot, id) in e.current.clone() {
+            e.items.insert(id, {
+                let mut v = item(id, 205, "scout", "primary", true, true);
+                v.pos = slot;
+                v
+            });
+        }
+        e.selection = (1..=10u64).collect();
+        e.dragging = Some(1);
+        e.move_selection_to(51);
+
+        for (n, id) in (1001..=1004u64).enumerate() {
+            assert_eq!(e.layout.get(&(51 + n as u32)), Some(&id), "the occupants must not move");
+        }
+        assert_eq!(e.layout.len(), 14, "four occupants plus ten arrivals");
+        for id in 1..=10u64 {
+            let slot = e.layout.iter().find(|(_, v)| **v == id).map(|(s, _)| *s);
+            assert!(slot.is_some(), "item {id} was placed");
+            assert!(!(51..=54).contains(&slot.unwrap()), "it went into free space, not on a crate");
+        }
     }
 
 }
