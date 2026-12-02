@@ -29,6 +29,8 @@ pub enum MoveOverflow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
+    /// both bags at once is what people actually want; tabs are the opt-in
+    #[serde(default = "default_layout")]
     pub layout: LayoutMode,
     #[serde(default = "default_overflow")]
     pub overflow: MoveOverflow,
@@ -71,10 +73,14 @@ fn default_overflow() -> MoveOverflow {
     MoveOverflow::StayOnPage
 }
 
+pub fn default_layout() -> LayoutMode {
+    LayoutMode::SideBySide
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            layout: LayoutMode::Tabs,
+            layout: LayoutMode::SideBySide,
             overflow: MoveOverflow::StayOnPage,
             web_api_key: String::new(),
             zoom: default_zoom(),
@@ -120,7 +126,7 @@ mod tests {
         let path = dir.join("settings.json");
 
         // no file yet
-        assert_eq!(load(&path).layout, LayoutMode::Tabs);
+        assert_eq!(load(&path).layout, LayoutMode::SideBySide);
 
         save(
             &path,
@@ -152,7 +158,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, "{ not json").unwrap();
-        assert_eq!(load(&path).layout, LayoutMode::Tabs, "the app must still start");
+        assert_eq!(load(&path).layout, LayoutMode::SideBySide, "the app must still start");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
