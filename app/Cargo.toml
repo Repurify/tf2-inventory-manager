@@ -1,6 +1,6 @@
 [package]
 name = "tf2-sorter"
-version = "0.3.6"
+version = "0.3.7"
 edition = "2021"
 description = "TF2 backpack sorter — GC client over the local Steam session"
 

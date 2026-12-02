@@ -474,6 +474,8 @@ impl Filters {
 // --------------------------------------------------------------------- app
 
 struct App {
+    /// frames drawn so far; ui-diag.txt is written once the scale has settled
+    diag_frames: u32,
     qualities: Vec<u32>,
     rx: Receiver<UiMsg>,
     tx: Sender<Command>,
@@ -542,6 +544,7 @@ impl App {
             dest_page: 3,
             sort_desc: false,
             message: String::new(),
+            diag_frames: 0,
             last_plan_save: std::time::Instant::now(),
             settings: crate::settings::load(&crate::settings::path()),
             show_settings: false,
@@ -1224,16 +1227,7 @@ fn install_theme(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
-    ctx.set_zoom_factor(1.15);
-    // egui rasterises glyphs at the current pixels_per_point, and ab_glyph's scanline
-    // fill leaves 1px seams inside letters when that scale is a messy fraction (the
-    // "hatched" E/A/M some machines show). Snapping the total scale to a quarter step
-    // keeps the UI the same size but stops the seams.
-    let ppp = ctx.pixels_per_point();
-    let snapped = (ppp * 4.0).round() / 4.0;
-    if snapped > 0.5 && (snapped - ppp).abs() > 0.001 {
-        ctx.set_zoom_factor(1.15 * snapped / ppp);
-    }
+
     ctx.set_theme(egui::ThemePreference::Dark);
 
     let mut v = egui::Visuals::dark();
@@ -1276,8 +1270,62 @@ fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collect
     dupes().filter(|i| !kept.contains(&i.id)).map(|i| i.id).collect()
 }
 
+impl App {
+
+    /// egui rasterises glyphs at the current pixels_per_point, and ab_glyph's scanline fill
+    /// leaves 1px seams inside letters when that scale is a messy fraction - the hatched
+    /// E/A/M some machines show. Pull the zoom so the total sits on a quarter step
+    /// (1.25 * 1.2 = 1.5). The monitor's scale is not known on the first frame, so this
+    /// runs until it settles.
+    fn snap_glyph_scale(&self, ctx: &egui::Context) {
+        let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
+        let target = ((native * 1.15) * 4.0).round() / 4.0;
+        let want = (target / native).max(0.5);
+        if (ctx.zoom_factor() - want).abs() > 0.001 {
+            ctx.set_zoom_factor(want);
+        }
+    }
+
+    /// Write the numbers that decide how glyphs are rasterised, once per run, so a machine
+    /// with odd text can send a file instead of screenshots.
+    fn write_diag_once(&mut self, ctx: &egui::Context) {
+        // the monitor scale and the zoom only settle after a few frames
+        self.diag_frames += 1;
+        if self.diag_frames != 40 {
+        let ppp = ctx.pixels_per_point();
+        let native = ctx.native_pixels_per_point().unwrap_or(ppp);
+        let screen = ctx.screen_rect();
+        let text = format!(
+            "version      {}
+pixels_per_point  {ppp}
+native ppp   {native}
+zoom factor  {}
+screen rect  {:.0}x{:.0} logical
+feathering  {}
+font         tf2build-fixed.ttf (embedded, unchanged since v0.2.1)
+",
+            env!("CARGO_PKG_VERSION"),
+            ppp / native.max(0.01),
+            screen.width(),
+            screen.height(),
+            !self.settings.sharp_text,
+        );
+        let _ = std::fs::write("cache/ui-diag.txt", text);
+        }
+    }
+
+}
+
 impl eframe::App for App {
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Sharp text = no glyph feathering. Some drivers sample the font atlas badly and
+        // thin strokes come out hatched; solid glyphs are the way out.
+        ctx.tessellation_options_mut(|o| {
+            o.feathering = !self.settings.sharp_text;
+        });
+        self.snap_glyph_scale(ctx);
+        self.write_diag_once(ctx);
         self.poll(ctx);
         // the settings popup closes on a click outside, but the click that opens it must not
         // count - so remember the state from before this frame handled any input
@@ -1691,7 +1739,14 @@ impl eframe::App for App {
 
         let Some(plan) = self.plan.clone() else {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.label("LOADING BACKPACK..."));
+                // painted, so it uses the backpack font and the same orange as the status line
+                ui.centered_and_justified(|ui| {
+                    ui.label(
+                        egui::RichText::new("LOADING BACKPACK...")
+                            .size(15.0)
+                            .color(egui::Color32::from_rgb(207, 106, 50)),
+                    );
+                });
             });
             return;
         };
@@ -2125,6 +2180,25 @@ impl App {
                     &mut self.settings.overflow,
                     crate::settings::MoveOverflow::Revert,
                     "REFUSE THE MOVE - LEAVE EVERYTHING WHERE IT WAS",
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("TEXT RENDERING")
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(170, 161, 137)),
+                );
+                ui.add_space(4.0);
+                labelled_radio(
+                    ui,
+                    &mut self.settings.sharp_text,
+                    false,
+                    "SMOOTH - ANTIALIASED TEXT (DEFAULT)",
+                );
+                labelled_radio(
+                    ui,
+                    &mut self.settings.sharp_text,
+                    true,
+                    "SHARP - SOLID LETTERS, IN CASE THIN TEXT LOOKS STRIPED",
                 );
                 ui.add_space(10.0);
                 paint_text(

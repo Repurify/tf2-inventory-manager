@@ -35,6 +35,10 @@ pub struct Settings {
     /// Steam Web API key, used only to resolve custom decal (objector) images. Optional.
     #[serde(default)]
     pub web_api_key: String,
+    /// Turn glyph feathering off. Some drivers sample the font atlas badly and thin text
+    /// comes out hatched; sharp glyphs are solid, just slightly harder edged.
+    #[serde(default)]
+    pub sharp_text: bool,
 }
 
 fn default_overflow() -> MoveOverflow {
@@ -47,6 +51,7 @@ impl Default for Settings {
             layout: LayoutMode::Tabs,
             overflow: MoveOverflow::StayOnPage,
             web_api_key: String::new(),
+            sharp_text: false,
         }
     }
 }
@@ -94,6 +99,7 @@ mod tests {
                 layout: LayoutMode::SideBySide,
                 overflow: MoveOverflow::Revert,
                 web_api_key: "ABC123".into(),
+                sharp_text: true,
             },
         )
         .unwrap();
@@ -101,6 +107,7 @@ mod tests {
         assert_eq!(back.layout, LayoutMode::SideBySide);
         assert_eq!(back.overflow, MoveOverflow::Revert);
         assert_eq!(back.web_api_key, "ABC123");
+        assert!(back.sharp_text, "the switch round-trips");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
