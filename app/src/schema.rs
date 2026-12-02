@@ -414,15 +414,19 @@ impl Schema {
 }
 
 
-/// War paint grades are the four rarity tiers, and the game shows them by name.
+/// War paint grade names.
+///
+/// The **keys are the schema's internal rarity buckets** (`legendary`, `ancient`), not the
+/// names the game shows: TF2 labels those two tiers Assassin and Elite (the CS:GO ladder
+/// calls them Legendary/Ancient, which is where the wrong labels came from).
 pub fn grade_name(rarity: &str) -> Option<&'static str> {
     Some(match rarity {
         "common" => "CIVILIAN",
         "uncommon" => "FREELANCE",
         "rare" => "MERCENARY",
         "mythical" => "COMMANDO",
-        "legendary" => "LEGENDARY",
-        "ancient" => "ANCIENT",
+        "legendary" => "ASSASSIN",
+        "ancient" => "ELITE",
         _ => return None,
     })
 }
@@ -715,8 +719,8 @@ mod grade_tests {
             ("uncommon", "FREELANCE", (94, 152, 217)),
             ("rare", "MERCENARY", (75, 105, 255)),
             ("mythical", "COMMANDO", (136, 71, 255)),
-            ("legendary", "LEGENDARY", (211, 44, 230)),
-            ("ancient", "ANCIENT", (235, 75, 75)),
+            ("legendary", "ASSASSIN", (211, 44, 230)),
+            ("ancient", "ELITE", (235, 75, 75)),
         ] {
             assert_eq!(grade_name(rarity), Some(name));
             assert_eq!(grade_colour(rarity), Some(rgb));

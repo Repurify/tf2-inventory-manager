@@ -125,8 +125,8 @@ Valve-derived artwork served by a third party - attribution, not redistribution.
 
 ## War paint grades
 
-A war paint's grade (Civilian / Freelance / Mercenary / Commando, plus the Legendary and
-Ancient tiers) is **not** a field on the paint def. The defs are all Unique and carry no
+A war paint's grade (Civilian / Freelance / Mercenary / Commando / Assassin / Elite) is
+**not** a field on the paint def. The defs are all Unique and carry no
 rarity; the grade is only expressed by which rarity bucket of `item_collections` the
 "Paintkit N" stub sits in:
 
@@ -139,7 +139,7 @@ rarity; the grade is only expressed by which rarity bucket of `item_collections`
     uncommon  FREELANCE    94 152 217   (#5E98D9)
     rare      MERCENARY    75 105 255   (#4B69FF)
     mythical  COMMANDO    136  71 255   (#8847FF)
-    legendary LEGENDARY   211  44 230   (#D32CE6)
-    ancient   ANCIENT     235  75  75   (#EB4B4B)
+    legendary ASSASSIN    211  44 230   (#D32CE6)   <- schema key legendary, display Assassin
+    ancient   ELITE       235  75  75   (#EB4B4B)   <- schema key ancient,   display Elite
 
 Verified: 16391 Smissmas Sweater = mythical (Commando), 16390 Dragon Slayer = ancient.
