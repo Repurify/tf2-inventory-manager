@@ -1660,7 +1660,11 @@ impl eframe::App for App {
                             }
                         }
                         ui.add_space(4.0);
-                        ui.label(egui::RichText::new(&self.log).size(10.0).weak());
+                        ui.label(
+                            egui::RichText::new(&self.log)
+                                .size(10.0)
+                                .color(egui::Color32::from_rgb(207, 106, 50)),
+                        );
                     });
                 });
             });
@@ -1902,9 +1906,10 @@ fn arrow_button(ui: &mut egui::Ui, right: bool, enabled: bool, tip: &str) -> egu
     let col = if !enabled {
         egui::Color32::from_rgb(92, 86, 78)
     } else if resp.hovered() {
-        egui::Color32::from_rgb(207, 106, 50)
+        egui::Color32::from_rgb(240, 150, 80)
     } else {
-        egui::Color32::from_rgb(220, 212, 190)
+        // TF2's accent orange, the same as the tick boxes
+        egui::Color32::from_rgb(207, 106, 50)
     };
     let c = rect.center();
     let d = if right { 1.0 } else { -1.0 };
