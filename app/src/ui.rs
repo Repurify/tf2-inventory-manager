@@ -397,7 +397,7 @@ impl App {
             tab: Tab::Planned,
             page_live: 1,
             page_plan: 1,
-            log: "connecting to the GC...".into(),
+            log: "CONNECTING TO THE GC...".into(),
             error: None,
             confirming: false,
             applying: false,
@@ -446,7 +446,7 @@ impl App {
                             if let Some(saved) = crate::planned::load(&crate::planned::path()) {
                                 if let Some(n) = crate::planned::apply(&mut editor, &saved) {
                                     self.message =
-                                        format!("restored the planned layout ({n} items)");
+                                        format!("RESTORED THE PLANNED LAYOUT ({n} ITEMS)");
                                 }
                             }
                             self.editor = Some(editor);
@@ -636,18 +636,25 @@ fn pager(ui: &mut egui::Ui, page: &mut u32, pages: u32, occ: &[u32], width: f32,
 fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(&it.name)
+            egui::RichText::new(it.name.to_uppercase())
                 .strong()
                 .size(13.0)
                 .color(quality_color(it.quality)),
         );
     });
-    // the quality name matters (a strange weapon reads nothing like a unique one)
-    let quality = quality_label(it.quality);
+    // the quality name matters (a strange weapon reads nothing like a unique one).
+    // Everything here is uppercased on purpose: TF2 Build has no lowercase set, and its
+    // lowercase 'w' is a stylistic double-V - only the capital W is the real glyph.
+    let quality = quality_label(it.quality).to_uppercase();
     ui.label(
-        egui::RichText::new(format!("{quality} - {} - {} - slot {}", it.class, it.slot, slot))
-            .size(9.0)
-            .color(egui::Color32::from_rgb(170, 161, 137)),
+        egui::RichText::new(format!(
+            "{quality} - {} - {} - SLOT {}",
+            it.class.to_uppercase(),
+            it.slot.to_uppercase(),
+            slot
+        ))
+        .size(9.0)
+        .color(egui::Color32::from_rgb(170, 161, 137)),
     );
     if !it.desc.is_empty() {
         ui.add_space(2.0);
@@ -660,11 +667,11 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
     ui.add_space(2.0);
     let mut flags = Vec::new();
     if it.craftable {
-        flags.push("craftable");
+        flags.push("CRAFTABLE");
     } else {
-        flags.push("not craftable");
+        flags.push("NOT CRAFTABLE");
     }
-    flags.push(if it.tradable { "tradable" } else { "not tradable" });
+    flags.push(if it.tradable { "TRADABLE" } else { "NOT TRADABLE" });
     ui.label(
         egui::RichText::new(flags.join(" - "))
             .size(9.0)
@@ -789,7 +796,10 @@ fn paint_cell(
                 egui::StrokeKind::Inside,
             );
         }
-        let name = fit_label(painter, rect.width() - 8.0, &it.name, label_px);
+        // Uppercase at draw time: TF2 Build's lowercase 'w' is a double-V, only the
+        // capital W is the real glyph. Names come from Valve in title case.
+        let display_name = it.name.to_uppercase();
+        let name = fit_label(painter, rect.width() - 8.0, &display_name, label_px);
         let text_color = if state.dim {
             egui::Color32::from_rgb(96, 92, 85)
         } else if state.selected {
@@ -1003,7 +1013,7 @@ fn install_theme(ctx: &egui::Context) {
 }
 
 
-/// Which copies the "hide duplicate weapons" filter keeps out of sight.
+/// Which copies the "HIDE DUPLICATE WEAPONS" filter keeps out of sight.
 ///
 /// One copy per defindex stays visible; the copy that is kept is the one you would want to
 /// keep - **uncraftable first, then untradable** - so the craftable duplicates (the ones you
@@ -1146,10 +1156,10 @@ impl eframe::App for App {
                     ui.checkbox(&mut self.filters.craftable_only, "craftable");
                     ui.checkbox(&mut self.filters.tradable_only, "tradable");
                     ui.checkbox(&mut self.filters.halloween_only, "holiday");
-                    ui.checkbox(&mut self.filters.hide_dupes, "hide duplicate weapons")
+                    ui.checkbox(&mut self.filters.hide_dupes, "HIDE DUPLICATE WEAPONS")
                         .on_hover_text(
                             egui::RichText::new(
-                                "shows one copy of each unique weapon; keeps the uncraftable / untradable copy",
+                                "SHOWS ONE COPY OF EACH UNIQUE WEAPON; KEEPS THE UNCRAFTABLE / UNTRADABLE COPY",
                             )
                             .size(11.0),
                         );
@@ -1204,7 +1214,7 @@ impl eframe::App for App {
                     );
                     if ui
                         .add_enabled(has_sel, egui::Button::new("TO PAGE"))
-                        .on_hover_text(egui::RichText::new("move the selected items to the page in the box on the left").size(11.0))
+                        .on_hover_text(egui::RichText::new("MOVE THE SELECTED ITEMS TO THE PAGE IN THE BOX ON THE LEFT").size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1216,7 +1226,7 @@ impl eframe::App for App {
                     }
                     if ui
                         .add_enabled(!has_sel, egui::Button::new("COMPACT BAG"))
-                        .on_hover_text(egui::RichText::new("pull every item forward so there are no gaps").size(11.0))
+                        .on_hover_text(egui::RichText::new("PULL EVERY ITEM FORWARD SO THERE ARE NO GAPS").size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1255,13 +1265,13 @@ impl eframe::App for App {
                     // sort direction. It used to say "desc", which reads as "description" -
                     // descriptions come from the item tooltip, this only flips the sort order.
                     ui.checkbox(&mut self.sort_desc, "descending").on_hover_text(
-                        egui::RichText::new("sort direction: highest/last first. Applies to both sort buttons")
+                        egui::RichText::new("SORT DIRECTION: HIGHEST/LAST FIRST. APPLIES TO BOTH SORT BUTTONS")
                             .size(11.0),
                     );
                     ui.separator();
                     if ui
                         .button("Dedupe uniques")
-                        .on_hover_text(egui::RichText::new("one copy of each distinct Unique weapon at the end; craftable+tradeable duplicates to the front").size(11.0))
+                        .on_hover_text(egui::RichText::new("ONE COPY OF EACH DISTINCT UNIQUE WEAPON AT THE END; CRAFTABLE+TRADEABLE DUPLICATES TO THE FRONT").size(11.0))
                         .clicked()
                     {
                         if let Some(e) = &mut self.editor {
@@ -1280,10 +1290,10 @@ impl eframe::App for App {
                     let changes = self.editor.as_ref().map(|e| e.change_count()).unwrap_or(0);
 
                     if !dirty && !self.applying {
-                        ui.label(egui::RichText::new("planned inventory matches the live backpack").size(11.0).weak());
+                        ui.label(egui::RichText::new("PLANNED INVENTORY MATCHES THE LIVE BACKPACK").size(11.0).weak());
                     } else if self.applying {
                         ui.label(
-                            egui::RichText::new("applying... Steam is moving the items")
+                            egui::RichText::new("APPLYING... STEAM IS MOVING THE ITEMS")
                                 .size(11.0)
                                 .color(egui::Color32::from_rgb(207, 106, 50)),
                         );
@@ -1344,7 +1354,7 @@ impl eframe::App for App {
 
         let Some(plan) = self.plan.clone() else {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.label("loading backpack..."));
+                ui.centered_and_justified(|ui| ui.label("LOADING BACKPACK..."));
             });
             return;
         };
@@ -1375,8 +1385,8 @@ impl eframe::App for App {
                     }
                     ui.add_space(10.0);
                     let hint = match self.tab {
-                        Tab::Current => "live from Steam - read only",
-                        Tab::Planned => "editable - nothing sent until Apply",
+                        Tab::Current => "LIVE FROM STEAM - READ ONLY",
+                        Tab::Planned => "EDITABLE - NOTHING SENT UNTIL APPLY",
                     };
                     ui.label(egui::RichText::new(hint).size(10.0).weak());
                 });
@@ -1437,7 +1447,7 @@ fn gear_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
     p.circle_stroke(c, 5.5, egui::Stroke::new(2.0, col));
     p.circle_filled(c, 1.8, col);
     resp.on_hover_text(
-        egui::RichText::new("settings: layout, housekeeping").size(11.0),
+        egui::RichText::new("SETTINGS: LAYOUT, HOUSEKEEPING").size(11.0),
     )
 }
 
@@ -1460,17 +1470,17 @@ impl App {
                 ui.radio_value(
                     &mut self.settings.layout,
                     crate::settings::LayoutMode::Tabs,
-                    "tabs - one bag at a time (CURRENT / PLANNED)",
+                    "TABS - ONE BAG AT A TIME (CURRENT / PLANNED)",
                 );
                 ui.radio_value(
                     &mut self.settings.layout,
                     crate::settings::LayoutMode::SideBySide,
-                    "side by side - both bags at once",
+                    "SIDE BY SIDE - BOTH BAGS AT ONCE",
                 );
                 ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new(
-                        "The choice is remembered between runs.",
+                        "THE CHOICE IS REMEMBERED BETWEEN RUNS.",
                     )
                     .size(9.5)
                     .weak(),
@@ -1531,7 +1541,7 @@ impl App {
                     } else {
                         plan.items.iter().find(|i| i.pos == pos).map(|i| i.id)
                     };
-                    // "hide duplicate weapons" really hides: the extra copies are drawn as
+                    // "HIDE DUPLICATE WEAPONS" really hides: the extra copies are drawn as
                     // empty slots, not dimmed items. Clicking one cannot select it either.
                     let hidden_by_dupe_filter = self.filters.hide_dupes
                         && item_id
@@ -1612,7 +1622,7 @@ impl App {
                                     let page_hit = (pos - 1) / crate::editor::SLOTS_PER_PAGE + 1;
                                     self.page_plan = page_hit;
                                     self.message = format!(
-                                        "moved {n} item(s) to page {page_hit}, slot {pos}"
+                                        "MOVED {n} ITEM(S) TO PAGE {page_hit}, SLOT {pos}"
                                     );
                                     e.dragging = None;
                                 }
@@ -1767,7 +1777,7 @@ impl App {
                             let page_hit = (pos - 1) / crate::editor::SLOTS_PER_PAGE + 1;
                             self.page_plan = page_hit;
                             self.message =
-                                format!("moved {n} item(s) to page {page_hit}, slot {pos}");
+                                format!("MOVED {n} ITEM(S) TO PAGE {page_hit}, SLOT {pos}");
                         }
                     }
                 }
