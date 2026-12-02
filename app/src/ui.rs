@@ -1572,17 +1572,47 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("FILTER").size(11.0).weak());
-                    ui.add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut self.filters.text).hint_text("name"));
-                    // one click empties the box, so the next search starts clean
-                    let cross = char::from_u32(0x00d7).unwrap_or('x').to_string();
-                    let clear = egui::Button::new(egui::RichText::new(&cross).size(13.0))
-                        .min_size([18.0, 20.0].into());
-                    if self.filters.text.is_empty() {
-                        ui.add_enabled(false, clear);
-                    } else if ui.add(clear).on_hover_text("clear the search").clicked() {
-                        self.filters.text.clear();
+                    // The clear cross sits inside the field, right-aligned, with no button
+                    // chrome: a margin on the right keeps the text from running under it.
+                    let search = ui.add_sized(
+                        [124.0, 20.0],
+                        egui::TextEdit::singleline(&mut self.filters.text)
+                            .hint_text("name")
+                            .margin(egui::Margin {
+                                left: 4,
+                                right: 15,
+                                top: 2,
+                                bottom: 2,
+                            }),
+                    );
+                    if !self.filters.text.is_empty() {
+                        let spot = egui::Rect::from_center_size(
+                            egui::pos2(search.rect.right() - 6.0, search.rect.center().y),
+                            egui::vec2(12.0, 14.0),
+                        );
+                        // `interact`, not `allocate_rect`: allocating would insert an
+                        // 18x14 item into this wrapped row, so the whole bottom bar
+                        // reflowed the moment the box had text in it.
+                        let cross = ui.interact(
+                            spot,
+                            ui.id().with("filter-clear"),
+                            egui::Sense::click(),
+                        );
+                        let color = if cross.hovered() {
+                            egui::Color32::from_rgb(232, 226, 211)
+                        } else {
+                            egui::Color32::from_rgb(140, 132, 120)
+                        };
+                        let c = spot.center();
+                        let r = 3.5;
+                        let stroke = egui::Stroke::new(1.4, color);
+                        let p = ui.painter();
+                        p.line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], stroke);
+                        p.line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], stroke);
+                        if cross.on_hover_text("clear the search").clicked() {
+                            self.filters.text.clear();
+                        }
                     }
-
                     let qualities = self.qualities.clone();
                     egui::ComboBox::from_id_salt("q")
                         .width(110.0)
