@@ -7,12 +7,12 @@ credentials, no game server**.
 Built with Rust + egui. The backpack is drawn to look and behave like the in-game one: 10×5 slots
 per page, TF2 Build typeface, quality-tinted slots, drag an item between slots or across pages.
 
-[![Download for Windows](https://img.shields.io/badge/Download-v0.2.0_for_Windows-2f6f3e?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Repurify/tf2-inventory-manager/releases/latest)
+[![Download for Windows](https://img.shields.io/badge/Download-v0.2.1_for_Windows-2f6f3e?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Repurify/tf2-inventory-manager/releases/latest)
 
 ## Install (no coding needed)
 
 1. Click the **Download** button above — it opens the Releases page.
-2. Download **`TF2-Inventory-Manager-v0.2.0-win64.zip`**. That is the app. Ignore
+2. Download **`TF2-Inventory-Manager-v0.2.1-win64.zip`**. That is the app. Ignore
    `Source code (zip)` / `Source code (tar.gz)` — those are for developers.
 3. Right-click the downloaded zip → **Extract All** → extract it anywhere you like
    (Desktop is fine). Do not run the exe from inside the zip.
@@ -30,7 +30,7 @@ Apply makes a backup first.
 
 | File on the Releases page | Who it is for |
 |---|---|
-| `TF2-Inventory-Manager-v0.2.0-win64.zip` | **Everyone.** The app, ready to run. |
+| `TF2-Inventory-Manager-v0.2.1-win64.zip` | **Everyone.** The app, ready to run. |
 | `Source code (zip)` / `Source code (tar.gz)` | Developers who want to build it themselves. |
 
 ### If something looks wrong
