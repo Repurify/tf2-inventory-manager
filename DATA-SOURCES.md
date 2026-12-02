@@ -172,3 +172,19 @@ closest available renders are published by scrap.tf:
 
 An unknown combination answers with a ~600 byte "?" placeholder; the icon loader treats
 anything under 1500 bytes as a miss and falls back to the war paint artwork on itempedia.
+
+## Custom item decals
+
+Objectors/Flair! carry a decal id split over attributes 152 (low 32 bits) and 227 (high 32).
+The halves can be combined either way round, so both are tried.
+
+Resolving it to an image needs the Steam Web API:
+
+`GET https://api.steampowered.com/ISteamRemoteStorage/GetUGCFileDetails/v1/?key=<key>&ugcid=<id>&appid=440`
+
+The `data.url` field is the CDN file, which is then downloaded and cached as
+`cache/icons/ugc_<id>.rgba`. The key is read from `STEAM_WEB_API_KEY` or
+`cache/steam_web_api_key.txt`. Everything else in the app works without it.
+
+The alternative without a key is the client's own ISteamRemoteStorage interface (that is what
+the game uses), which means adding the interface and its async UGC download to `session.rs`.

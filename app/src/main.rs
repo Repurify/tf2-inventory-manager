@@ -567,6 +567,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
         let d: &schema::ItemDef = pool[(n as usize * 13 + n as usize / 5) % pool.len()];
         items.push(pipeline::ItemView {
             paintkit: None,
+            decal: None,
             pos: items.len() as u32 + 1,
             id: 7_000_000_000 + n as u64,
             defindex: d.defindex,

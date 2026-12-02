@@ -44,6 +44,9 @@ pub struct ItemView {
     pub grade: Option<String>,
     /// paintkit id from attribute 834, for decorated weapons
     pub paintkit: Option<u32>,
+    /// custom decal id (Conscientious Objector, Flair): attributes 152 + 227 hold the two
+    /// halves of the UGC file id
+    pub decal: Option<u64>,
 }
 
 /// TF2 wear goes Factory New .. Battle Scarred; scrap.tf numbers them 1..5.
@@ -400,6 +403,16 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             desc: c.def.map(|d| schema.description(d)).unwrap_or_default(),
             grade,
             paintkit,
+            decal: {
+                let lo = c.item.attributes.iter().find(|(d, _)| *d == 152).map(|(_, v)| *v);
+                let hi = c.item.attributes.iter().find(|(d, _)| *d == 227).map(|(_, v)| *v);
+                match (lo, hi) {
+                    (Some(lo), Some(hi)) if lo != 0 || hi != 0 => {
+                        Some(((hi as u64) << 32) | lo as u64)
+                    }
+                    _ => None,
+                }
+            },
             }
         })
         .collect();

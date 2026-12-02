@@ -98,6 +98,45 @@ impl IconStore {
         }
     }
 
+
+    /// A decal lives in Steam's UGC storage; the Web API resolves the file id to a URL.
+    /// Cached per id so a backpack reload does not re-hit the API.
+    pub fn load_ugc(&self, ids: &[u64], api_key: Option<&str>) -> Option<(u32, u32, Vec<u8>)> {
+        let key = api_key?;
+        for id in ids {
+            let cache = self.cache_dir.join(format!("ugc_{id:016x}.rgba"));
+            if let Some(img) = read_cache(&cache) {
+                return Some(img);
+            }
+            let details = format!(
+                "https://api.steampowered.com/ISteamRemoteStorage/GetUGCFileDetails/v1/?key={key}&ugcid={id}&appid=440"
+            );
+            let body = ureq::get(&details)
+                .header("User-Agent", "tf2-inventory-manager")
+                .call()
+                .ok()
+                .and_then(|mut r| r.body_mut().read_to_string().ok())?;
+            // {"data":{"url":"https://cloud-.../ugc/..."},...}
+            let parsed: serde_json::Value = serde_json::from_str(&body).ok()?;
+            let Some(url) = parsed["data"]["url"].as_str().map(|s| s.to_string()) else {
+                continue;
+            };
+            if !url.starts_with("http") {
+                continue;
+            }
+            let bytes = ureq::get(&url)
+                .header("User-Agent", "tf2-inventory-manager")
+                .call()
+                .ok()
+                .and_then(|mut r| r.body_mut().read_to_vec().ok())?;
+            let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            let (w, h) = (img.width(), img.height());
+            write_cache(&cache, w, h, img.as_raw());
+            return Some((w, h, img.into_raw()));
+        }
+        None
+    }
+
     pub fn load_url(&self, icon_url: &str, fallback: Option<&str>) -> Option<(u32, u32, Vec<u8>)> {
         let got = self.load_one_url(icon_url, true);
         if got.is_some() {
@@ -226,6 +265,12 @@ pub enum IconSource {
         url: String,
         fallback: Option<String>,
     },
+    /// a custom item decal: Steam UGC file ids (the two 32-bit halves can be combined either
+    /// way round, so both are tried), plus the Web API key needed to resolve them
+    Ugc {
+        ids: Vec<u64>,
+        api_key: Option<String>,
+    },
 }
 
 
@@ -252,6 +297,7 @@ pub fn spawn_worker(
                 IconSource::Url { url, fallback } => {
                     store.load_url(url, fallback.as_deref())
                 }
+                IconSource::Ugc { ids, api_key } => store.load_ugc(ids, api_key.as_deref()),
             };
             if let Some((w, h, rgba)) = got {
                 if tx.send((req.key, w, h, rgba)).is_err() {

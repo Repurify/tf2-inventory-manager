@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "tf2-sorter"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "ab_glyph",
  "anyhow",

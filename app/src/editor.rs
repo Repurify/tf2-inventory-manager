@@ -685,6 +685,7 @@ mod tests {
     fn item(id: u64, def: u32, class: &str, slot: &str, craftable: bool, tradable: bool) -> ItemView {
         ItemView {
             paintkit: None,
+            decal: None,
             pos: 0,
             id,
             defindex: def,

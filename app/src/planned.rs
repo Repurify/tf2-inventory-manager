@@ -104,6 +104,7 @@ mod tests {
     fn item(id: u64) -> ItemView {
         ItemView {
             paintkit: None,
+            decal: None,
             pos: 0,
             id,
             defindex: 200,

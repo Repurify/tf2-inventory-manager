@@ -880,6 +880,7 @@ fn paint_cell(
     rect: egui::Rect,
     item: Option<&ItemView>,
     tex: Option<&egui::TextureHandle>,
+    decal: Option<&egui::TextureHandle>,
     state: CellState,
     label_px: f32,
 ) {
@@ -948,6 +949,53 @@ fn paint_cell(
                 icon_rect,
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 tint,
+            );
+        }
+        // Custom decal (Conscientious Objector / Flair!): TF2 draws it in the top-right
+        // corner of the slot, so a painted objector is recognisable at a glance.
+        if let Some(d) = decal {
+            let side = (rect.width() * 0.42).clamp(12.0, 64.0);
+            let pad = (rect.width() * 0.035).max(1.0);
+            let br = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - side - pad, rect.top() + pad),
+                egui::vec2(side, side),
+            );
+            painter.rect_filled(
+                br,
+                egui::CornerRadius::same(2),
+                egui::Color32::from_black_alpha(170),
+            );
+            let tint = if state.dim {
+                egui::Color32::from_gray(90)
+            } else {
+                egui::Color32::WHITE
+            };
+            painter.image(
+                d.id(),
+                br.shrink(1.5),
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                tint,
+            );
+            painter.rect_stroke(
+                br,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(35, 32, 30)),
+                egui::StrokeKind::Inside,
+            );
+        } else if item.map(|i| i.decal.is_some()).unwrap_or(false) {
+            // the item has a custom decal but its image is not loaded (no Steam Web API
+            // key yet): a small corner mark still tells you the objector is painted
+            let side = (rect.width() * 0.16).clamp(7.0, 18.0);
+            let pad = (rect.width() * 0.035).max(1.0);
+            let br = egui::Rect::from_min_size(
+                egui::pos2(rect.right() - side - pad, rect.top() + pad),
+                egui::vec2(side, side),
+            );
+            painter.rect_stroke(
+                br,
+                egui::CornerRadius::same(1),
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(235, 226, 202)),
+                egui::StrokeKind::Inside,
             );
         }
         if state.show_rarity && !state.selected {
@@ -1625,6 +1673,17 @@ impl eframe::App for App {
             if let Some((key, source)) = App::icon_key(&self.store, it) {
                 wanted.push((key, source));
             }
+            // custom decals (Conscientious Objector, Flair!) live in Steam UGC and need a
+            // Web API key to resolve; without one the cell still gets a decal marker
+            if let Some(decal) = it.decal {
+                wanted.push((
+                    dkey(decal),
+                    crate::icons::IconSource::Ugc {
+                        ids: decal_ids(it),
+                        api_key: steam_api_key(),
+                    },
+                ));
+            }
         }
         self.want_icons(wanted);
 
@@ -1773,6 +1832,40 @@ fn gear_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
     )
 }
 
+
+
+/// Decal textures share the icon map, under a key that cannot collide with item icons.
+const DECAL_KEY: u64 = 1 << 63;
+fn dkey(id: u64) -> u64 {
+    DECAL_KEY | (id & !DECAL_KEY)
+}
+
+/// The two attribute halves can be combined either way round; the loader tries both.
+fn decal_ids(it: &crate::pipeline::ItemView) -> Vec<u64> {
+    let mut ids = Vec::new();
+    if let Some(id) = it.decal {
+        ids.push(id);
+        let swapped = id.rotate_right(32);
+        if swapped != id {
+            ids.push(swapped);
+        }
+    }
+    ids
+}
+
+/// A Steam Web API key, from the environment or a local file. Only used to resolve decal
+/// UGC ids; nothing else in the app needs it.
+pub fn steam_api_key() -> Option<String> {
+    if let Ok(k) = std::env::var("STEAM_WEB_API_KEY") {
+        if !k.trim().is_empty() {
+            return Some(k.trim().to_string());
+        }
+    }
+    std::fs::read_to_string("cache/steam_web_api_key.txt")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
 
 /// Draw wrapped text through the painter instead of through a widget.
 ///
@@ -2178,11 +2271,15 @@ impl App {
                     let dim = !editable && empty_mode && item_id.is_some() && !missing;
                     let tex = item.and_then(|i| self.tex(i));
 
+                    let decal_tex = item
+                        .and_then(|i| i.decal)
+                        .and_then(|d| self.textures.get(&dkey(d)));
                     paint_cell(
                         &ui.painter_at(rect),
                         rect,
                         item,
                         tex,
+                        decal_tex,
                         CellState {
                             selected,
                             hovered: resp.hovered(),
@@ -2591,6 +2688,7 @@ mod dupe_filter_tests {
     fn item(id: u64, defindex: u32, craftable: bool, tradable: bool) -> ItemView {
         ItemView {
             paintkit: None,
+            decal: None,
             pos: id as u32,
             id,
             defindex,
@@ -2658,6 +2756,7 @@ mod icon_pick_tests {
     fn item(name: &str, icon: &str, icon_url: &str) -> ItemView {
         ItemView {
             paintkit: None,
+            decal: None,
             pos: 1,
             id: 1,
             defindex: 16391,
