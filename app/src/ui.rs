@@ -1394,20 +1394,31 @@ impl eframe::App for App {
                 match self.settings.layout {
                     crate::settings::LayoutMode::SideBySide => {
                         // both bags at once: left is the truth from Steam, right is the plan
+                        let area = ui.available_rect_before_wrap();
                         ui.columns(2, |cols| {
                             cols[0].label(
-                                egui::RichText::new("CURRENT - live from Steam, read only")
+                                egui::RichText::new("CURRENT - LIVE FROM STEAM, READ ONLY")
                                     .size(9.5)
                                     .color(egui::Color32::from_rgb(170, 161, 137)),
                             );
                             self.backpack(&mut cols[0], &plan, false);
                             cols[1].label(
-                                egui::RichText::new("PLANNED - editable, nothing sent until Apply")
+                                egui::RichText::new("PLANNED - EDITABLE, NOTHING SENT UNTIL APPLY")
                                     .size(9.5)
                                     .color(egui::Color32::from_rgb(170, 161, 137)),
                             );
                             self.backpack(&mut cols[1], &plan, true);
                         });
+                        // hairline between the two bags, so the halves read as separate
+                        // panels rather than one wide grid
+                        let x = area.center().x;
+                        ui.painter_at(area).line_segment(
+                            [
+                                egui::pos2(x, area.top() + 4.0),
+                                egui::pos2(x, area.bottom() - 4.0),
+                            ],
+                            egui::Stroke::new(1.0, egui::Color32::from_rgb(78, 72, 66)),
+                        );
                     }
                     crate::settings::LayoutMode::Tabs => {
                         let editable = self.tab == Tab::Planned;
@@ -1502,6 +1513,7 @@ impl App {
         let page = if editable { self.page_plan } else { self.page_live };
 
         let panel_w = ui.max_rect().width();
+        let avail_h = ui.available_height();
         // The bag grows with the window instead of staying at a fixed size and collecting
         // margins: 104 pt cells at the design width, up to 2x that on a maximised window.
         // The height fit is the limit, so all ROWS rows plus the page strip stay visible.
@@ -1512,11 +1524,18 @@ impl App {
         let (_, strip_rows) = pager_layout(pages, panel_w);
         let reserve = 40.0 + strip_rows as f32 * 19.0;
         let by_h = ((ui.available_height() - reserve) / ROWS as f32) - ROW_GAP;
-        let cell = by_w.min(by_h).clamp(54.0, 104.0 * grow);
+        // side-by-side halves the width, so a hard 54pt floor would push the grid past the
+        // column and clip the right panel. Let small panels shrink further.
+        let min_cell = if panel_w < 760.0 { 38.0 } else { 54.0 };
+        let cell = by_w.min(by_h).clamp(min_cell, 104.0 * grow);
         let grid_w = COLS as f32 * (cell + GAP);
         let pad_x = ((panel_w - grid_w) / 2.0).max(0.0);
         let label_px = (cell * 0.105).clamp(9.0, 12.0);
-        ui.add_space(2.0);
+        // centre the block (grid + page strip) in whatever height is left, instead of
+        // pinning it to the top and leaving a dead band underneath
+        let grid_h = ROWS as f32 * (cell + ROW_GAP);
+        let top_pad = ((avail_h - (grid_h + reserve)) * 0.5).max(2.0);
+        ui.add_space(top_pad);
 
         let start = (page - 1) * PER_PAGE + 1;
         let mut clicked: Option<(u32, Option<u64>, bool, bool, bool)> = None;
