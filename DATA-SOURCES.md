@@ -122,3 +122,24 @@ what pointed at it:
 
 Images are downloaded on demand into `cache/icons/` (never committed to the repo) and are
 Valve-derived artwork served by a third party - attribution, not redistribution.
+
+## War paint grades
+
+A war paint's grade (Civilian / Freelance / Mercenary / Commando, plus the Legendary and
+Ancient tiers) is **not** a field on the paint def. The defs are all Unique and carry no
+rarity; the grade is only expressed by which rarity bucket of `item_collections` the
+"Paintkit N" stub sits in:
+
+    "item_collections" { "UniqueFreeSkins_collection" { "items" { "mythical" { "Paintkit 391" "10" } } } }
+
+`schema.paint_grade()` reads that, and the colours come from `resource/clientscheme.res`
+(`ItemRarity*`), which match the wiki's grade table:
+
+    common    CIVILIAN    176 195 217   (#B0C3D9)
+    uncommon  FREELANCE    94 152 217   (#5E98D9)
+    rare      MERCENARY    75 105 255   (#4B69FF)
+    mythical  COMMANDO    136  71 255   (#8847FF)
+    legendary LEGENDARY   211  44 230   (#D32CE6)
+    ancient   ANCIENT     235  75  75   (#EB4B4B)
+
+Verified: 16391 Smissmas Sweater = mythical (Commando), 16390 Dragon Slayer = ancient.

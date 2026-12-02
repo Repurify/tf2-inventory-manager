@@ -33,6 +33,9 @@ pub struct ItemView {
     pub icon_url: String,
     /// in-game description text (`item_description` localisation token)
     pub desc: String,
+    /// war paint grade as a rarity key ("mythical"); None for everything else. War paints
+    /// are Unique but their border follows the grade, not the quality.
+    pub grade: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,6 +294,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             icon: c.def.map(|d| d.image_inventory.clone()).unwrap_or_default(),
             icon_url: community_icons.get(&c.item.id).cloned().unwrap_or_default(),
             desc: c.def.map(|d| schema.description(d)).unwrap_or_default(),
+            grade: schema.paint_grade(c.item.def_index).map(|g| g.to_string()),
         })
         .collect();
 

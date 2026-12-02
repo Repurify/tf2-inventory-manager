@@ -44,6 +44,18 @@ const PER_PAGE: u32 = COLS * ROWS;
 /// TF2 quality colours, taken verbatim from the game's `resource/clientscheme.res`
 /// (`QualityColorNormal` .. `QualityColorPaintkitWeapon`). Ids are `tf2_enum::Quality`,
 /// so 6 = Unique (gold), 13 = Haunted, 15 = Decorated Weapon.
+
+/// Border / name colour for an item: war paints follow their **grade**, everything else
+/// follows its quality. A Commando paint is Unique in the schema but must read purple.
+fn item_color(it: &crate::pipeline::ItemView) -> egui::Color32 {
+    if let Some(grade) = &it.grade {
+        if let Some((r, g, b)) = crate::schema::grade_colour(grade) {
+            return egui::Color32::from_rgb(r, g, b);
+        }
+    }
+    quality_color(it.quality)
+}
+
 fn quality_color(q: u32) -> egui::Color32 {
     let (r, g, b) = match q {
         0 => (178, 178, 178),  // Normal            QualityColorNormal
@@ -645,13 +657,18 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
             egui::RichText::new(it.name.to_uppercase())
                 .strong()
                 .size(13.0)
-                .color(quality_color(it.quality)),
+                .color(item_color(it)),
         );
     });
     // the quality name matters (a strange weapon reads nothing like a unique one).
     // Everything here is uppercased on purpose: TF2 Build has no lowercase set, and its
     // lowercase 'w' is a stylistic double-V - only the capital W is the real glyph.
-    let quality = quality_label(it.quality).to_uppercase();
+    let quality = match &it.grade {
+        Some(g) => crate::schema::grade_name(g)
+            .map(|name| format!("{name} GRADE"))
+            .unwrap_or_else(|| quality_label(it.quality).to_uppercase()),
+        None => quality_label(it.quality).to_uppercase(),
+    };
     ui.label(
         egui::RichText::new(format!(
             "{quality} - {} - {} - SLOT {}",
@@ -757,7 +774,7 @@ fn paint_cell(
         // A slot that the current filter excludes is dimmed as a whole in TF2: the icon,
         // the label *and* the quality tint/border. Only fading the icon left bright gold
         // Unique borders on filtered-out cosmetics, which read as if they still matched.
-        let rarity = quality_color(it.quality);
+        let rarity = item_color(it);
         let rarity = if state.dim {
             let fade = |c: u8, b: u8| ((c as u32 * 26 + b as u32 * 74) / 100) as u8;
             egui::Color32::from_rgb(fade(rarity.r(), bg.0), fade(rarity.g(), bg.1), fade(rarity.b(), bg.2))
@@ -2094,6 +2111,7 @@ mod dupe_filter_tests {
             icon: String::new(),
             icon_url: String::new(),
             desc: String::new(),
+            grade: None,
         }
     }
 

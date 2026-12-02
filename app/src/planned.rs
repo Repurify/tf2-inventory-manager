@@ -117,6 +117,7 @@ mod tests {
             icon: String::new(),
             icon_url: String::new(),
             desc: String::new(),
+            grade: None,
         }
     }
 

@@ -582,6 +582,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
             icon: d.image_inventory.clone(),
             icon_url: String::new(),
             desc: schema.description(d),
+            grade: schema.paint_grade(d.defindex).map(|g| g.to_string()),
         });
     }
 
@@ -614,6 +615,9 @@ fn cmd_def(defindex: u32) -> Result<()> {
     println!("item_name     {}", def.item_name);
     println!("item_class    {:?}", def.item_class);
     println!("item_slot     {:?}", def.item_slot);
+    if let Some(grade) = schema.paint_grade_name(defindex) {
+        println!("paint grade   {grade}");
+    }
     println!("craft_class   {:?}", def.craft_class);
     println!("base_item     {:?}", def.base_item_name);
     println!("holiday       {:?}", def.holiday_restriction);

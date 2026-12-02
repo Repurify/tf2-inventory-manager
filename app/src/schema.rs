@@ -126,6 +126,10 @@ impl ItemDef {
 }
 
 pub struct Schema {
+    /// "Paintkit 391" -> rarity key ("common", "uncommon", "rare", "mythical") from
+    /// item_collections. War paint grades are only expressed this way: the paint defs carry
+    /// no rarity of their own.
+    pub(crate) paint_grades: std::collections::HashMap<String, String>,
     pub items: HashMap<u32, ItemDef>,
     /// lowercase attribute name -> attribute def index (resolved from the schema)
     pub attributes: HashMap<String, u32>,
@@ -197,7 +201,36 @@ impl Schema {
             }
         }
 
-        Ok(Schema { items, attributes, qualities, tokens: HashMap::new() })
+        // War paint grades: item_collections groups paint defs under a rarity key.
+        let mut paint_grades = HashMap::new();
+        if let Some(collections) = vdf::get_obj(&root, "item_collections") {
+            for (_, collection) in collections {
+                let Value::Obj(collection) = collection else { continue };
+                let Some(items_block) = vdf::get_obj(collection, "items") else { continue };
+                for (rarity, bucket) in items_block {
+                    let Value::Obj(bucket) = bucket else { continue };
+                    for (item_name, _) in bucket {
+                        if item_name.starts_with("Paintkit ") {
+                            paint_grades.insert(item_name.clone(), rarity.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(Schema { paint_grades, items, attributes, qualities, tokens: HashMap::new() })
+    }
+
+
+    /// War paint grade for a paint def: the rarity key from item_collections.
+    pub fn paint_grade(&self, defindex: u32) -> Option<&str> {
+        let def = self.items.get(&defindex)?;
+        self.paint_grades.get(&def.name).map(|s| s.as_str())
+    }
+
+    /// The in-game grade name for a rarity key ("mythical" -> "COMMANDO").
+    pub fn paint_grade_name(&self, defindex: u32) -> Option<&'static str> {
+        grade_name(self.paint_grade(defindex)?)
     }
 
     /// Load localization tokens from tf_english.txt (or any tf_<lang>.txt).
@@ -378,6 +411,33 @@ impl Schema {
             .map(|(k, _)| k.clone())
             .unwrap_or_else(|| format!("q{id}"))
     }
+}
+
+
+/// War paint grades are the four rarity tiers, and the game shows them by name.
+pub fn grade_name(rarity: &str) -> Option<&'static str> {
+    Some(match rarity {
+        "common" => "CIVILIAN",
+        "uncommon" => "FREELANCE",
+        "rare" => "MERCENARY",
+        "mythical" => "COMMANDO",
+        "legendary" => "LEGENDARY",
+        "ancient" => "ANCIENT",
+        _ => return None,
+    })
+}
+
+/// Rarity colours straight out of clientscheme.res (ItemRarity*).
+pub fn grade_colour(rarity: &str) -> Option<(u8, u8, u8)> {
+    Some(match rarity {
+        "common" => (176, 195, 217),
+        "uncommon" => (94, 152, 217),
+        "rare" => (75, 105, 255),
+        "mythical" => (136, 71, 255),
+        "legendary" => (211, 44, 230),
+        "ancient" => (235, 75, 75),
+        _ => return None,
+    })
 }
 
 fn resolve_item(
@@ -640,5 +700,27 @@ mod cache_tests {
         assert_eq!(schema.items.len(), 1001);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+#[cfg(test)]
+mod grade_tests {
+    use super::*;
+
+    /// Grade names and colours are the game's own: the four war paint grades plus the two
+    /// upper tiers, straight from clientscheme.res / the TF2 wiki.
+    #[test]
+    fn grades_match_the_game() {
+        for (rarity, name, rgb) in [
+            ("common", "CIVILIAN", (176, 195, 217)),
+            ("uncommon", "FREELANCE", (94, 152, 217)),
+            ("rare", "MERCENARY", (75, 105, 255)),
+            ("mythical", "COMMANDO", (136, 71, 255)),
+            ("legendary", "LEGENDARY", (211, 44, 230)),
+            ("ancient", "ANCIENT", (235, 75, 75)),
+        ] {
+            assert_eq!(grade_name(rarity), Some(name));
+            assert_eq!(grade_colour(rarity), Some(rgb));
+        }
+        assert_eq!(grade_name("nonsense"), None);
     }
 }
