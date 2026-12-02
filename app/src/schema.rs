@@ -508,6 +508,11 @@ impl Schema {
             .replace('_', " ")
     }
 
+    /// A raw localisation string, e.g. "Attrib_KillStreakEffect2008" -> "Hypno-Beam".
+    pub fn token(&self, key: &str) -> Option<&String> {
+        self.tokens.get(key)
+    }
+
     /// The schema's own name for an attribute def index ("SPELL: Halloween death ghosts").
     pub fn attr_name(&self, index: u32) -> Option<String> {
         self.attributes

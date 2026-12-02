@@ -527,6 +527,19 @@ pub fn info_lines(
         }
     }
 
+    // killstreak detail, named the way the game names it: the attributes carry only an
+    // id, and st_tf_english.txt holds "Attrib_KillStreakEffect<id>" (killstreaker) and
+    // "Attrib_KillStreakIdleEffect<id>" (sheen)
+    if let Some(sheens) = attr(Some(2013)) {
+        if let Some(name) = schema.token(&format!("Attrib_KillStreakEffect{sheens}")) {
+            out.push(format!("KILLSTREAKER: {}", name.to_uppercase()));
+        }
+    }
+    if let Some(effect) = attr(Some(2014)) {
+        if let Some(name) = schema.token(&format!("Attrib_KillStreakIdleEffect{effect}")) {
+            out.push(format!("SHEEN: {}", name.to_uppercase()));
+        }
+    }
     if attr(attrs.killstreak_tier).unwrap_or(0) > 0 {
         out.push("KILLSTREAKS ACTIVE".to_string());
     }
@@ -688,4 +701,23 @@ mod info_tests {
         let lines = info_lines(&schema, &item, &attrs, schema.get(14));
         assert!(lines.contains(&"\"Classfied\"".to_string()), "{lines:?}");
     }
+    /// Killstreaker and sheen names come straight from the game's own localisation strings.
+    #[test]
+    fn killstreaker_and_sheen_are_named_like_the_game() {
+        let Ok(schema) = load_cached_schema() else {
+            return;
+        };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        // 2013 = killstreaker 2008 = Hypno-Beam, 2014 = sheen 3 = Manndarin, 2025 = tier
+        let item = raw(14, 1, vec![(2013, 2008), (2014, 3), (2025, 2)]);
+        let lines = info_lines(&schema, &item, &attrs, schema.get(14));
+        println!("{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l == "KILLSTREAKER: HYPNO-BEAM"),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l == "SHEEN: MANNDARIN"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "KILLSTREAKS ACTIVE"), "{lines:?}");
+    }
+
 }
