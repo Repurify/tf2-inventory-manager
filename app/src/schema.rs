@@ -340,10 +340,24 @@ impl Schema {
                 return format!("{kit} War Paint");
             }
         }
+        // Craft items and tokens carry a generic `name` ("Craft Bar Level 3") while the
+        // real in-game name is the localised `item_name` ("Refined Metal"). Everything
+        // else - weapons, hats - uses `name` as written.
+        if def.item_class == "craft_item" {
+            if let Some(name) = self.token_or_text(&def.item_name) {
+                return name;
+            }
+        }
         // items_game's `name` is a literal display name whenever it is not a
-        // localisation key — that is where "The Sandman" / "The Force-a-Nature"
+        // localisation key - that is where "The Sandman" / "The Force-a-Nature"
         // come from. Token-shaped strings fall through to item_name.
+        // Some defs carry an internal label as `name` ("Gift - 1 Player", which the game
+        // calls Secret Saxton). Those fall through to the localised `item_name` instead.
+        let internal_label = def.name.starts_with("Gift -")
+            || def.name.starts_with("Craft Bar")
+            || def.name.starts_with("Level ");
         let literal = !def.name.is_empty()
+            && !internal_label
             && !def.name.starts_with('#')
             && !def.name.starts_with("TF_")
             && !def.name.starts_with("Upgradeable");

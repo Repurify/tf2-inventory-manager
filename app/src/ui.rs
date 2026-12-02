@@ -22,6 +22,8 @@ pub struct UiMsg {
     pub plan: Option<Plan>,
     pub log: Option<String>,
     pub error: Option<String>,
+    /// true when the user asked for a Reload: the editor is rebuilt from the fresh plan
+    reloaded: bool,
     /// true when this plan is the result of an Apply — the editor must be rebuilt
     /// from it even if it still looked dirty, otherwise the "Apply N changes"
     /// button never goes away and the confirm dialog loops.
@@ -193,6 +195,7 @@ fn worker(tx: Sender<UiMsg>, rx: Receiver<Command>) {
                         "waiting for the GC... ({e:#}). Steam must be running and TF2 closed."
                     )),
                     error: None,
+                    reloaded: false,
                     applied: false,
                 });
                 std::thread::sleep(std::time::Duration::from_secs(10));
@@ -210,6 +213,7 @@ fn worker(tx: Sender<UiMsg>, rx: Receiver<Command>) {
                     plan: Some(plan.clone()),
                     log: pending_log.take(),
                     error: None,
+                    reloaded: false,
                     applied,
                 });
                 applied = false;
@@ -234,7 +238,31 @@ fn worker(tx: Sender<UiMsg>, rx: Receiver<Command>) {
                         });
                         applied = true;
                     }
-                    Ok(Command::Reload) => {}
+                    Ok(Command::Reload) => {
+                        // Re-open the backpack and hand the UI a fresh plan. Without this
+                        // the button only ever logged "reloading..." and nothing happened.
+                        match pipeline::build(&mut session) {
+                            Ok(fresh) => {
+                                let n = fresh.items.len();
+                                let _ = tx.send(UiMsg {
+                                    plan: Some(fresh),
+                                    log: Some(format!("reloaded {n} item(s)")),
+                                    error: None,
+                                    reloaded: true,
+                                    applied: false,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(UiMsg {
+                                    plan: None,
+                                    log: None,
+                                    error: Some(format!("reload failed: {e:#}")),
+                                    reloaded: false,
+                                    applied: false,
+                                });
+                            }
+                        }
+                    }
                     Err(_) => return,
                 }
             }
@@ -243,6 +271,7 @@ fn worker(tx: Sender<UiMsg>, rx: Receiver<Command>) {
                     plan: None,
                     log: pending_log.take(),
                     error: Some(format!("{e:#}")),
+                    reloaded: false,
                     applied: false,
                 });
                 if rx.recv().is_err() {
@@ -540,7 +569,9 @@ impl App {
                         // a plan that came back from Apply is the new truth: rebuild
                         // the editor even if it was dirty, or the Apply button (and
                         // its confirm dialog) never goes away
-                        let rebuild = msg.applied || !self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
+                        let rebuild = msg.applied
+                            || msg.reloaded
+                            || !self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
                         let pages = (plan.slots / PER_PAGE).max(plan.pages).max(1);
                         self.page_plan = self.page_plan.clamp(1, pages);
                         if rebuild {
