@@ -39,6 +39,10 @@ pub struct Settings {
     /// text badly at some scales.
     #[serde(default = "default_zoom")]
     pub zoom: f32,
+    /// Keep the shape of a group of items when it is dropped into the plan. Off means the
+    /// items land next to each other, ignoring the gaps they had in the live bag.
+    #[serde(default = "default_remember_layout")]
+    pub remember_layout: bool,
     /// Let the app probe this machine at startup and pick a UI scale whose glyphs rasterise
     /// properly. Turn off to honour `zoom` exactly.
     #[serde(default = "default_auto_zoom")]
@@ -51,6 +55,10 @@ pub struct Settings {
 
 pub fn default_zoom() -> f32 {
     1.15
+}
+
+fn default_remember_layout() -> bool {
+    true
 }
 
 fn default_auto_zoom() -> bool {
@@ -70,6 +78,7 @@ impl Default for Settings {
             overflow: MoveOverflow::StayOnPage,
             web_api_key: String::new(),
             zoom: default_zoom(),
+            remember_layout: default_remember_layout(),
             auto_zoom: default_auto_zoom(),
             sharp_text: false,
         }

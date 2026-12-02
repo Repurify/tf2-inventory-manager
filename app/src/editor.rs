@@ -39,6 +39,8 @@ pub struct Editor {
     /// true when the current drag started on the PLANNED panel; a drag that starts on
     /// CURRENT must never edit the plan
     pub drag_from_plan: bool,
+    /// keep the gaps a selection had in the live bag when it is dropped
+    pub remember_layout: bool,
     /// what to do when a move does not fit where it was dropped
     pub overflow: crate::settings::MoveOverflow,
     /// undo/redo: snapshots of `layout` (+ the empty-plan flag) taken before each edit
@@ -71,6 +73,7 @@ impl Editor {
             dragging: None,
             empty_plan: false,
             drag_from_plan: false,
+            remember_layout: true,
             overflow: crate::settings::MoveOverflow::StayOnPage,
             history: Vec::new(),
             future: Vec::new(),
@@ -215,10 +218,24 @@ impl Editor {
             .selection
             .iter()
             .copied()
-            .filter(|id| self.slot_of(*id).is_some())
+            .filter(|id| self.source_slot(*id).is_some())
             .collect();
-        ids.sort_by_key(|id| self.slot_of(*id).unwrap_or(u32::MAX));
+        ids.sort_by_key(|id| self.source_slot(*id).unwrap_or(u32::MAX));
         if ids.is_empty() {
+            return false;
+        }
+        // An empty page keeps the shape: the block lands as far into the new page as it
+        // sat into its own page, so 5 items in row 1 plus 2 at the end of row 5 stay that
+        // way instead of being packed one after another.
+        let page_is_empty = self.remember_layout
+            && !(first..=last).any(|s| self.layout.contains_key(&s));
+        if page_is_empty {
+            let anchor = ids[0];
+            if let Some(anchor_slot) = self.source_slot(anchor) {
+                let offset_in_page = (anchor_slot - 1) % SLOTS_PER_PAGE;
+                self.move_selection_to(first + offset_in_page);
+                return true;
+            }
             return false;
         }
         let free: Vec<u32> = (first..=last)
@@ -415,11 +432,23 @@ impl Editor {
 
         // Where the block would end if it started at `start_slot`, then let the overflow
         // setting decide what happens when that does not fit.
-        let span = ids
+        // With "remember layout" off the block is packed: each item moves up by its rank in
+        // the selection, so nothing keeps a gap.
+        let rank: std::collections::HashMap<u64, u32> = ids
             .iter()
-            .map(|id| self.source_slot(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot))
-            .max()
-            .unwrap_or(0);
+            .enumerate()
+            .map(|(i, id)| (*id, i as u32))
+            .collect();
+        let offset_of = |e: &Self, id: u64| -> u32 {
+            if e.remember_layout {
+                e.source_slot(id)
+                    .unwrap_or(anchor_slot)
+                    .saturating_sub(anchor_slot)
+            } else {
+                rank.get(&id).copied().unwrap_or(0)
+            }
+        };
+        let span = ids.iter().map(|id| offset_of(self, *id)).max().unwrap_or(0);
         let mut start_slot = start_slot;
         let page_first = (start_slot.saturating_sub(1) / SLOTS_PER_PAGE) * SLOTS_PER_PAGE + 1;
         let page_last = page_first + SLOTS_PER_PAGE - 1;
@@ -446,7 +475,7 @@ impl Editor {
         let mut targets: Vec<(u32, u64)> = ids
             .iter()
             .map(|id| {
-                let offset = self.source_slot(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot);
+                let offset = offset_of(self, *id);
                 let raw = start_slot.saturating_add(offset);
                 let slot = match self.overflow {
                     // wrapping means the last page continues at slot 1
@@ -1275,6 +1304,43 @@ mod tests {
         assert_eq!(e.layout.get(&22), Some(&3), "gap kept: {:?}", e.layout);
         assert_eq!(e.layout.get(&24), Some(&5), "gap kept: {:?}", e.layout);
         assert_eq!(e.layout.len(), 3);
+    }
+
+    /// Dropping a scattered selection on an EMPTY page must land it in the same geometry -
+    /// 5 in row 1 and 2 at the end of row 5 stay that way.
+    #[test]
+    fn empty_page_drop_keeps_the_shape() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.set_empty_plan(true);
+        e.selection = [1u64, 2, 3, 4, 5, 46, 47].into_iter().collect();
+        e.anchor = Some(1);
+        assert!(e.move_selection_to_page_gap(2), "page 2 is empty");
+        // page 2 starts at 51: the same slots as they sat in page 1, shifted by 50
+        for (want_src, want_dst) in [(1u32, 51u32), (2, 52), (3, 53), (4, 54), (5, 55), (46, 96), (47, 97)] {
+            assert_eq!(
+                e.layout.get(&want_dst),
+                Some(&(want_src as u64)),
+                "slot {want_src} should be at {want_dst}: {:?}",
+                e.layout
+            );
+        }
+        assert_eq!(e.layout.len(), 7);
+    }
+
+    /// Same shape test for a plain drop onto a cell (not the page tab).
+    #[test]
+    fn grid_drop_keeps_the_shape_of_a_scattered_selection() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.set_empty_plan(true);
+        e.selection = [1u64, 2, 3, 4, 5, 46, 47].into_iter().collect();
+        e.anchor = Some(1);
+        e.move_selection_to(51);
+        for (src, dst) in [(1u64, 51u32), (2, 52), (3, 53), (4, 54), (5, 55), (46, 96), (47, 97)] {
+            assert_eq!(e.layout.get(&dst), Some(&src), "slot {src} -> {dst}: {:?}", e.layout);
+        }
+        assert_eq!(e.layout.len(), 7);
     }
 
 }
