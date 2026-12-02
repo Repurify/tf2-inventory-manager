@@ -24,6 +24,8 @@ pub struct Classified<'a> {
     pub quality: u32,
     pub craftable: bool,
     pub tradable: bool,
+    /// marketable = tradable and not explicitly flagged unmarketable (2028 = 0)
+    pub marketable: bool,
     pub reskin: bool,
     pub halloween: bool,
     pub achievement: bool,
@@ -39,6 +41,8 @@ pub struct AttrIds {
     pub always_tradable: Option<u32>,
     /// "tradable after date": value is a unix timestamp, tradeable once it has passed
     pub tradable_after: Option<u32>,
+    /// "is marketable" (2028): 0 means the item can never be listed on the market
+    pub marketable: Option<u32>,
     pub halloween_item: Option<u32>,
     pub killstreak_tier: Option<u32>,
     pub crate_series: Option<u32>,
@@ -46,6 +50,9 @@ pub struct AttrIds {
     /// part slots (part defindex + count)
     pub kill_eater: Option<u32>,
     pub kill_eater_score: Option<u32>,
+    /// (count attribute, score-type attribute) per strange part slot: "kill eater user N"
+    /// holds the number, "kill eater user score type N" holds the part defindex - the same
+    /// pattern as 214 (count) / 292 (what it counts)
     pub strange_parts: [(Option<u32>, Option<u32>); 3],
     /// Halloween spells are attributes 1004..1009; the names come from the schema
     pub spell_attrs: Vec<Option<u32>>,
@@ -62,6 +69,7 @@ impl AttrIds {
                 .or_else(|| schema.attr("cannot craft")),
             always_tradable: schema.attr("always tradable"),
             tradable_after: schema.attr("tradable after date"),
+            marketable: schema.attr("is marketable"),
             halloween_item: schema.attr("halloween item"),
             // from g-man-tf2's documented attribute list
             killstreak_tier: Some(2025),
@@ -124,6 +132,10 @@ pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Clas
     // untradable - plenty of untradable items are still craftable, and vice versa
     let craftable = !has_attr(item, attrs.cannot_craft);
 
+    // marketable needs the item to be tradable first, and "is marketable" = 0 vetoes it
+    let marketable_flag = attr_value(item, attrs.marketable).unwrap_or(1);
+    let marketable = tradable && marketable_flag != 0;
+
     let halloween = def.map(|d| d.is_halloween_only()).unwrap_or(false)
         || has_attr(item, attrs.halloween_item);
 
@@ -137,6 +149,7 @@ pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Clas
         quality: item.quality,
         craftable,
         tradable,
+        marketable,
         // NOTE: items_game's `base_item_name` is a weapon-family name (weapon_bonk has
         // "Bonk! Atomic Punch"), not a reskin marker — using it marked stock weapons as
         // reskins. There is no reliable schema flag for "reskin"; it needs an explicit
@@ -361,13 +374,14 @@ mod tests {
     fn conditions_compose() {
         let schema = Schema {
             items: Default::default(),
+            by_key: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
             paint_grades: Default::default(),
             paintkit_to_def: Default::default(),
         };
-        let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, tradable_after: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None, kill_eater: None, kill_eater_score: None, strange_parts: [(None, None); 3], spell_attrs: Vec::new() };
+        let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, tradable_after: None, marketable: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None, kill_eater: None, kill_eater_score: None, strange_parts: [(None, None); 3], spell_attrs: Vec::new() };
         let it = item(13, QUALITY_UNIQUE, 0, vec![(2025, 2)]);
         let c = classify(&it, &schema, &attrs);
         assert!(Condition::All(vec![Condition::Quality(QUALITY_UNIQUE), Condition::Craftable(true)]).matches(&c));
@@ -381,6 +395,7 @@ mod tests {
     fn gift_items_are_neither_craftable_nor_tradable() {
         let schema = Schema {
             items: Default::default(),
+            by_key: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -392,6 +407,7 @@ mod tests {
             cannot_craft: Some(449),
             always_tradable: Some(195),
             tradable_after: Some(211),
+            marketable: Some(2028),
             halloween_item: None,
             killstreak_tier: Some(2025),
             crate_series: Some(187),
@@ -417,6 +433,7 @@ mod tests {
     fn tradable_after_date_gates_trading() {
         let schema = Schema {
             items: Default::default(),
+            by_key: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -428,6 +445,7 @@ mod tests {
             cannot_craft: Some(449),
             always_tradable: Some(195),
             tradable_after: Some(211),
+            marketable: Some(2028),
             halloween_item: None,
             killstreak_tier: Some(2025),
             crate_series: Some(187),
@@ -457,6 +475,52 @@ mod tests {
             Some(449),
             "craftability comes from \"never craftable\", not \"cannot craft\""
         );
+    }
+
+    /// Marketable needs a tradable item and no "is marketable = 0" veto; craftability is
+    /// independent of both.
+    #[test]
+    fn marketable_tradable_craftable_are_separate_flags() {
+        let schema = Schema {
+            items: Default::default(),
+            by_key: Default::default(),
+            attributes: Default::default(),
+            qualities: Default::default(),
+            tokens: Default::default(),
+            paint_grades: Default::default(),
+            paintkit_to_def: Default::default(),
+        };
+        let attrs = AttrIds {
+            cannot_trade: Some(153),
+            cannot_craft: Some(449),
+            always_tradable: Some(195),
+            tradable_after: Some(211),
+            marketable: Some(2028),
+            halloween_item: None,
+            killstreak_tier: Some(2025),
+            crate_series: Some(187),
+            kill_eater: Some(214),
+            kill_eater_score: Some(292),
+            strange_parts: [(Some(379), Some(380)), (Some(381), Some(382)), (Some(383), Some(384))],
+            spell_attrs: vec![Some(1004)],
+        };
+
+        // gift: untradable -> unmarketable, never craftable
+        let gift = item(570, 6, 0, vec![(153, 1), (449, 1)]);
+        let c = classify(&gift, &schema, &attrs);
+        assert!(!c.tradable && !c.marketable && !c.craftable);
+
+        // tradable but explicitly unmarketable
+        let locked = item(205, 6, 0, vec![(2028, 0)]);
+        let c = classify(&locked, &schema, &attrs);
+        assert!(c.tradable, "still tradable");
+        assert!(!c.marketable, "2028 = 0 vetoes the market");
+        assert!(c.craftable, "unmarketable does not make it uncraftable");
+
+        // plain weapon: all three
+        let plain = item(205, 6, 0, vec![]);
+        let c = classify(&plain, &schema, &attrs);
+        assert!(c.tradable && c.marketable && c.craftable);
     }
 
 }

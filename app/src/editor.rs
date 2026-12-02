@@ -821,6 +821,7 @@ mod tests {
             halloween: false,
             craftable,
             tradable,
+            marketable: true,
             uses: 0,
             info: Vec::new(),
             icon: String::new(),

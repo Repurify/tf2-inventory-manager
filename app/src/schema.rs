@@ -41,6 +41,52 @@ pub struct ItemDef {
 }
 
 
+
+/// Valve's localisation files mix UTF-8 bytes into UTF-16 strings, so "Ubersaw" arrives with
+/// a double-encoded umlaut (the two UTF-8 bytes read as two characters). Re-read those bytes
+/// as UTF-8 when they form a valid sequence.
+fn repair_mojibake(text: &str) -> String {
+    if !text.chars().any(|c| (0x80..=0xFF).contains(&(c as u32))) {
+        return text.to_string();
+    }
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let v = c as u32;
+        if v > 0xFF {
+            return text.to_string();
+        }
+        bytes.push(v as u8);
+    }
+    match std::str::from_utf8(&bytes) {
+        Ok(fixed) if !fixed.is_empty() => fixed.to_string(),
+        _ => text.to_string(),
+    }
+}
+
+
+/// "Übersaw" -> "Ubersaw": strip accents so a localised token can be compared with the
+/// ASCII label in items_game.
+fn ascii_fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'À'..='Å' | 'à'..='å' => 'A',
+            'Æ' | 'æ' => 'A',
+            'Ç' | 'ç' => 'C',
+            'È'..='Ë' | 'è'..='ë' => 'E',
+            'Ì'..='Ï' | 'ì'..='ï' => 'I',
+            'Ñ' | 'ñ' => 'N',
+            'Ò'..='Ö' | 'ò'..='ö' | 'Ø' | 'ø' => 'O',
+            'Ù'..='Ü' | 'ù'..='ü' => 'U',
+            'Ý' | 'ý' | 'ÿ' => 'Y',
+            other => other,
+        })
+        .collect::<String>()
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '\0' })
+        .collect::<String>()
+        .replace('\0', "")
+}
+
 /// `paintkit_proto_def_index` -> warpaint name.
 ///
 /// Valve does not ship this anywhere in the game files: `items_game.txt` has no
@@ -135,6 +181,8 @@ pub struct Schema {
     /// no rarity of their own.
     pub(crate) paint_grades: std::collections::HashMap<String, String>,
     pub items: HashMap<u32, ItemDef>,
+    /// items_game key -> defindex, so a prefab name ("weapon_flaregun") can be resolved
+    pub by_key: HashMap<String, u32>,
     /// lowercase attribute name -> attribute def index (resolved from the schema)
     pub attributes: HashMap<String, u32>,
     /// quality name -> id
@@ -175,10 +223,12 @@ impl Schema {
         }
 
         let mut items = HashMap::with_capacity(raw_by_index.len());
+        let mut by_key = HashMap::with_capacity(raw_by_index.len());
         for (idx, (name, obj)) in &raw_by_index {
             let mut seen = Vec::new();
             let resolved = resolve_item(*idx, name, obj, &raw_by_name, &mut seen);
             items.insert(*idx, resolved);
+            by_key.insert(name.to_string(), *idx);
         }
 
         let mut attributes = HashMap::new();
@@ -236,6 +286,7 @@ impl Schema {
         Ok(Schema {
             paint_grades,
             items,
+            by_key,
             attributes,
             qualities,
             tokens: HashMap::new(),
@@ -320,7 +371,7 @@ impl Schema {
         let mut count = 0;
         for (key, value) in tokens_obj {
             if let Some(s) = value.as_str() {
-                self.tokens.insert(key.clone(), s.to_string());
+                self.tokens.insert(key.clone(), repair_mojibake(s));
                 count += 1;
             }
         }
@@ -352,8 +403,27 @@ impl Schema {
         }
         // A `propername` def carries its real name in `name` ("The Sandman"), while its
         // item_name token is the generic base weapon ("Sandman"), so keep the name.
-        if def.propername && !def.name.is_empty() {
+        let internal_label = def.name.contains("Achievement")
+            || def.name.starts_with("Gift -")
+            || def.name.starts_with("Craft Bar")
+            || def.name.starts_with("Level ")
+            || def.name.starts_with("TF_");
+        if def.propername && !def.name.is_empty() && !internal_label {
             return def.name.clone();
+        }
+        if internal_label {
+            // "Unique Achievement Flaregun" is Valve's label for the achievement copy of
+            // "Flare Gun": take the name from the weapon prefab it inherits from
+            for prefab in &def.prefabs {
+                if let Some(idx) = self.by_key.get(prefab) {
+                    if let Some(base) = self.items.get(idx) {
+                        let name = self.display_inner(base);
+                        if !name.is_empty() && !name.starts_with('#') {
+                            return name;
+                        }
+                    }
+                }
+            }
         }
         // Otherwise the localised item_name is the name players see: "Refined Metal" for
         // the def Valve still calls "Craft Bar Level 3", and "Mann Co. Supply Crate Key"
@@ -361,9 +431,26 @@ impl Schema {
         // that the game shows ("Crusader's Crossbow" vs "The Crusader's Crossbow"), so
         // put it back when the schema name is exactly that.
         if let Some(name) = self.token_or_text(&def.item_name) {
+            // some defs token straight to Valve's internal label ("Unique Achievement
+            // Flaregun") while `name` holds the real one ("The Flare Gun")
+            let token_is_internal = name.contains("Achievement")
+                || name.starts_with("Unique Achievement")
+                || name.starts_with("Level ");
+            let real_name_usable = !def.name.is_empty()
+                && !def.name.starts_with('#')
+                && !def.name.starts_with("TF_")
+                && !def.name.starts_with("Upgradeable");
+            if token_is_internal && real_name_usable {
+                return def.name.clone();
+            }
             if let Some(rest) = def.name.strip_prefix("The ") {
-                if !name.starts_with("The ") && rest.eq_ignore_ascii_case(&name) {
-                    return def.name.clone();
+                if !name.starts_with("The ") {
+                    // compare without diacritics: "The Ubersaw" vs the token "Übersaw"
+                    if rest.eq_ignore_ascii_case(&name)
+                        || rest.eq_ignore_ascii_case(&ascii_fold(&name))
+                    {
+                        return format!("The {name}");
+                    }
                 }
             }
             return name;
@@ -378,9 +465,6 @@ impl Schema {
         // come from. Token-shaped strings fall through to item_name.
         // Some defs carry an internal label as `name` ("Gift - 1 Player", which the game
         // calls Secret Saxton). Those fall through to the localised `item_name` instead.
-        let internal_label = def.name.starts_with("Gift -")
-            || def.name.starts_with("Craft Bar")
-            || def.name.starts_with("Level ");
         let literal = !def.name.is_empty()
             && !internal_label
             && !def.name.starts_with('#')

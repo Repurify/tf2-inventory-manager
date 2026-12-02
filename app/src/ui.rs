@@ -854,6 +854,7 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
         flags.push("NOT CRAFTABLE");
     }
     flags.push(if it.tradable { "TRADABLE" } else { "NOT TRADABLE" });
+    flags.push(if it.marketable { "MARKETABLE" } else { "NOT MARKETABLE" });
     // usable items carry their remaining charges in `quantity`: dueling mini-games 5,
     // noise makers 25 (Valve's own WebAPI calls this the item's "uses")
     let flags_line = if it.uses > 1 {
@@ -3036,6 +3037,7 @@ mod dupe_filter_tests {
             halloween: false,
             craftable,
             tradable,
+            marketable: true,
             uses: 0,
             info: Vec::new(),
             icon: String::new(),
@@ -3107,6 +3109,7 @@ mod icon_pick_tests {
             craftable: true,
             tradable: true,
             uses: 0,
+            marketable: true,
             info: Vec::new(),
             icon: icon.to_string(),
             icon_url: icon_url.to_string(),

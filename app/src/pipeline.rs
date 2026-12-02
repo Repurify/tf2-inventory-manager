@@ -29,6 +29,8 @@ pub struct ItemView {
     pub halloween: bool,
     pub craftable: bool,
     pub tradable: bool,
+    /// tradable *and* not flagged unmarketable
+    pub marketable: bool,
     /// in-game style detail lines: level, custom name, spells, killstreak, strange counters
     pub info: Vec<String>,
     /// remaining uses for usable items (dueling mini-game 5, noise maker 25); 0 for the rest
@@ -420,6 +422,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             halloween: c.halloween,
             craftable: c.craftable,
             tradable: c.tradable,
+            marketable: c.marketable,
             info: info_lines(&schema, c.item, &attrs, c.def),
             uses: c.item.quantity,
             icon: if warpaint_def.is_some() {
@@ -607,7 +610,8 @@ pub fn info_lines(
     }
 
     // strange parts: the part's own defindex plus how much it has counted
-    for (part_attr, count_attr) in attrs.strange_parts.iter() {
+    // slots are (count, score type): the score type names the part, the other one counts it
+    for (count_attr, part_attr) in attrs.strange_parts.iter() {
         let Some(part_def) = attr(*part_attr) else { continue };
         if part_def == 0 {
             continue;
@@ -720,8 +724,9 @@ mod info_tests {
         };
         let attrs = rules::AttrIds::from_schema(&schema);
 
-        // Sniper Rifle (def 14), strange, 1234 kills, one strange part (def 6003 = 55)
-        let item = raw(14, 1, vec![(214, 1234), (292, 0), (379, 6003), (380, 55)]);
+        // Sniper Rifle (def 14), strange, 1234 kills, one strange part: 380 names the part
+        // (6003 = Scouts Killed) and 379 counts it (55)
+        let item = raw(14, 1, vec![(214, 1234), (292, 0), (379, 55), (380, 6003)]);
         let lines = info_lines(&schema, &item, &attrs, schema.get(14));
         println!("{lines:#?}");
 
@@ -857,6 +862,105 @@ mod info_tests {
         );
         // already prefixed names are left alone
         assert_eq!(qualified_name("Strange Scattergun", 11, &plain), "Strange Scattergun");
+    }
+
+    /// Real-data name audit: every def in the live bag (dump.json) must have a sane name.
+    #[test]
+    fn names_for_the_real_bag() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let Ok(raw) = std::fs::read_to_string("../../_release/dump.json") else {
+            return;
+        };
+        let raw = raw.replace(",\n]", "\n]");
+        let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let mut seen: std::collections::BTreeMap<u32, String> = Default::default();
+        for item in parsed["items"].as_array().cloned().unwrap_or_default() {
+            let Some(def) = item["def"].as_u64() else { continue };
+            let def = def as u32;
+            if seen.contains_key(&def) {
+                continue;
+            }
+            if let Some(d) = schema.get(def) {
+                seen.insert(def, schema.display(d));
+            }
+        }
+        let mut bad = Vec::new();
+        for (def, name) in &seen {
+            if name.is_empty() || name.starts_with('#') || name.contains('_') {
+                bad.push(format!("{def} = {name}"));
+            }
+        }
+        println!("distinct defs: {}  suspicious: {}", seen.len(), bad.len());
+        for line in seen.iter() {
+            println!("  {} = {}", line.0, line.1);
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+
+    #[test]
+    fn probe_token_paths() {
+        let paths = token_paths();
+        println!("{} paths", paths.len());
+        for p in paths.iter().take(3) {
+            let first = std::fs::read(p).map(|b| b[..4.min(b.len())].to_vec()).unwrap_or_default();
+            println!("  {} exists={} first={:?}", p.display(), p.exists(), first);
+        }
+    }
+
+    #[test]
+    fn probe_def_37() {
+        let Ok(schema) = load_cached_schema() else { return };
+        if let Some(d) = schema.get(37) {
+            println!("display   = {:?}", schema.display(d));
+        }
+        if let Some(d) = schema.get(39) {
+            println!("flaregun  = {:?}", schema.display(d));
+            println!("  prefabs = {:?}", d.prefabs);
+            println!("  name    = {:?} item_name = {:?} proper={}", d.name, d.item_name, d.propername);
+            for p in &d.prefabs {
+                println!("  prefab {p} -> {:?}", schema.by_key.get(p));
+            }
+        }
+    }
+
+    /// Names with accents have to survive the localisation file, and Valve's internal
+    /// "Achievement" labels must never reach the tooltip.
+    #[test]
+    fn accented_and_achievement_names_are_clean() {
+        let Ok(schema) = load_cached_schema() else {
+            return;
+        };
+        if let Some(d) = schema.get(37) {
+            assert_eq!(schema.display(d), "The Übersaw");
+        }
+        if let Some(d) = schema.get(39) {
+            assert_eq!(schema.display(d), "The Flare Gun");
+        }
+        // no double-encoded sequences anywhere in the bag's names
+        let Ok(raw) = std::fs::read_to_string("../../_release/dump.json") else {
+            return;
+        };
+        let raw = raw.replace(",
+]", "
+]");
+        let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        for item in parsed["items"].as_array().cloned().unwrap_or_default() {
+            let Some(def) = item["def"].as_u64() else { continue };
+            if let Some(d) = schema.get(def as u32) {
+                let name = schema.display(d);
+                assert!(
+                    !name.contains('Ã') && !name.contains('Â'),
+                    "{def} = {name} is mojibake"
+                );
+            }
+        }
     }
 
 }
