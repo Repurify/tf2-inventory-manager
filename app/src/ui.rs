@@ -966,7 +966,7 @@ fn paint_cell(
         // Custom decal (Conscientious Objector / Flair!): TF2 draws it in the top-right
         // corner of the slot, so a painted objector is recognisable at a glance.
         if let Some(d) = decal {
-            let side = (rect.width() * 0.55).clamp(16.0, 96.0);
+            let side = (rect.width() * 0.41).clamp(12.0, 72.0);
             let pad = (rect.width() * 0.035).max(1.0);
             let br = egui::Rect::from_min_size(
                 egui::pos2(rect.right() - side - pad, rect.top() + pad),
