@@ -71,7 +71,9 @@ fn quality_color(q: u32) -> egui::Color32 {
 /// the grid can be checked without Steam or the GC.
 pub fn run_demo(plan: Plan) -> eframe::Result<()> {
     let (_msg_tx, msg_rx) = channel::<UiMsg>();
-    let (cmd_tx, _cmd_rx) = channel::<Command>();
+    // no worker in demo mode: drop the receiving end so `send` fails immediately
+    let (cmd_tx, cmd_rx) = channel::<Command>();
+    drop(cmd_rx);
     let store = Arc::new(IconStore::new(&crate::icons::tf_dir().unwrap_or_default()));
     let (req_tx, req_rx) = channel::<IconRequest>();
     let (icon_tx, icon_rx) = channel::<(u64, u32, u32, Vec<u8>)>();
@@ -1177,7 +1179,7 @@ impl eframe::App for App {
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     let dirty = self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
-                    let changes = self.editor.as_ref().map(|e| e.diff().len()).unwrap_or(0);
+                    let changes = self.editor.as_ref().map(|e| e.change_count()).unwrap_or(0);
 
                     if !dirty && !self.applying {
                         ui.label(egui::RichText::new("planned inventory matches the live backpack").size(11.0).weak());
@@ -1216,10 +1218,13 @@ impl eframe::App for App {
                             };
                             self.confirming = false;
                             self.applying = sent;
-                            if !sent {
-                                self.log = "no worker: nothing to apply to (demo mode)".into();
-                            }
-                            self.log = "applying... (Steam is moving the items, this can take a minute)".into();
+                            // demo has no worker: say so instead of spinning forever on
+                            // "applying...", which looked like the app had hung
+                            self.log = if sent {
+                                "applying... (Steam is moving the items, this can take a minute)".into()
+                            } else {
+                                "demo mode: there is no GC worker, so nothing was sent".into()
+                            };
                         }
                         if ui.button("Cancel").clicked() {
                             self.confirming = false;

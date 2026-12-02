@@ -70,6 +70,15 @@ impl Editor {
         self.layout != self.current
     }
 
+    /// Number of items that would move. Counts in place: the UI asks for this every frame,
+    /// and `diff()` builds a Vec of every move, which is wasteful with a full bag selected.
+    pub fn change_count(&self) -> usize {
+        self.layout
+            .iter()
+            .filter(|(slot, id)| self.current.get(slot) != Some(id))
+            .count()
+    }
+
     pub fn pages(&self) -> u32 {
         std::cmp::max(1, self.slots.div_ceil(SLOTS_PER_PAGE))
     }

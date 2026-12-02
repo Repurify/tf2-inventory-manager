@@ -322,12 +322,15 @@ pub fn apply(session: &mut Session, plan: &Plan) -> Result<String> {
     let pre = crate::backup::save(std::path::Path::new("backups"), &session.inv)?;
     let mut summary = format!("backup: {}\n", pre.display());
 
+    // 250 per message (the GC takes the whole batch), and a short gap between batches.
+    // 50 per chunk plus 400 ms of sleep meant a 4,000-item bag spent ~32 s asleep before
+    // it even started verifying.
     let mut sent = 0usize;
-    for chunk in plan.moves.chunks(50) {
+    for chunk in plan.moves.chunks(250) {
         session.move_many(chunk)?;
         sent += chunk.len();
         summary.push_str(&format!("sent {sent}/{}\n", plan.moves.len()));
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::thread::sleep(std::time::Duration::from_millis(60));
     }
 
     session.settle(std::time::Duration::from_millis(1500), std::time::Duration::from_secs(15));
@@ -335,10 +338,18 @@ pub fn apply(session: &mut Session, plan: &Plan) -> Result<String> {
 
     let mut ok = 0;
     let mut wrong = Vec::new();
+    // build the index once: `session.item()` is a linear scan, so asking it per position
+    // made verifying a full bag quadratic
+    let placed: std::collections::HashMap<u64, u32> = session
+        .inv
+        .items
+        .iter()
+        .map(|i| (i.id, i.position))
+        .collect();
     for (slot, id) in &plan.desired {
-        match session.item(*id) {
-            Some(item) if item.position == *slot => ok += 1,
-            Some(item) => wrong.push((*id, *slot, item.position)),
+        match placed.get(id) {
+            Some(pos) if pos == slot => ok += 1,
+            Some(pos) => wrong.push((*id, *slot, *pos)),
             None => wrong.push((*id, *slot, 0)),
         }
     }
