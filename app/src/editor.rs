@@ -32,6 +32,10 @@ pub struct Editor {
     pub anchor: Option<u64>,
     /// drag state
     pub dragging: Option<u64>,
+    /// "empty planned bag": the layout starts blank and only holds what the user has
+    /// dragged in. Everything else keeps its current slot, so `diff()` emits only the
+    /// moves that were actually made.
+    pub empty_plan: bool,
 }
 
 impl Editor {
@@ -51,6 +55,7 @@ impl Editor {
             selection: BTreeSet::new(),
             anchor: None,
             dragging: None,
+            empty_plan: false,
         }
     }
 
@@ -143,11 +148,72 @@ impl Editor {
 
     // ------------------------------------------------------------------- moves
 
+    /// Start from a blank bag, or go back to a copy of the current one.
+    ///
+    /// In "empty" mode the layout holds only what has been dragged in; an item that is not
+    /// in the layout keeps its current slot, which is why an untouched empty plan produces
+    /// no moves at all.
+    pub fn set_empty_plan(&mut self, empty: bool) {
+        if empty == self.empty_plan {
+            return;
+        }
+        self.empty_plan = empty;
+        self.selection.clear();
+        self.dragging = None;
+        if empty {
+            self.layout.clear();
+        } else {
+            self.layout = self.current.clone();
+        }
+    }
+
+
+    /// Items that are in the live bag but not in the plan yet (empty-plan mode only).
+    /// The UI highlights these on the CURRENT side so you can see what still needs a home.
+    pub fn unplaced(&self) -> BTreeSet<u64> {
+        if !self.empty_plan {
+            return BTreeSet::new();
+        }
+        let placed: BTreeSet<u64> = self.layout.values().copied().collect();
+        self.current
+            .values()
+            .copied()
+            .filter(|id| !placed.contains(id))
+            .collect()
+    }
+
+    /// Keep the bag honest when the user drops onto a slot that a not-yet-placed item still
+    /// occupies: that item takes the dragged item's old spot, so it stays in the plan
+    /// instead of being silently overwritten by the apply.
+    fn make_room(&mut self, id: u64, slot: u32) {
+        if !self.empty_plan {
+            return;
+        }
+        let Some(occupant) = self.current.get(&slot).copied() else { return };
+        if occupant == id || self.layout.values().any(|v| *v == occupant) {
+            return;
+        }
+        // where the dragged item came from: its planned slot, else its current slot
+        let fallback = self
+            .layout
+            .iter()
+            .find(|(_, v)| **v == id)
+            .map(|(s, _)| *s)
+            .or_else(|| self.current.iter().find(|(_, v)| **v == id).map(|(s, _)| *s));
+        let target = fallback
+            .filter(|s| s != &slot && self.current.get(s) == Some(&id))
+            .or_else(|| self.free_slots().into_iter().next());
+        if let Some(target) = target {
+            self.layout.insert(target, occupant);
+        }
+    }
+
     /// Place `id` at `slot`, swapping with whatever is there.
     pub fn place(&mut self, id: u64, slot: u32) {
         if slot == 0 || slot > self.slots {
             return;
         }
+        self.make_room(id, slot);
         let from = self.slot_of(id);
         let occupant = self.layout.get(&slot).copied();
         match (from, occupant) {
@@ -210,6 +276,7 @@ impl Editor {
         }
 
         for (target, id) in targets {
+            self.make_room(id, target);
             let mut carry = id;
             let mut at = target.max(1);
             loop {
@@ -497,6 +564,7 @@ mod tests {
             selection: BTreeSet::new(),
             anchor: None,
             dragging: None,
+            empty_plan: false,
         }
     }
 
@@ -765,6 +833,54 @@ mod tests {
         assert_eq!(e.layout.get(&101), Some(&2));
         assert_eq!(e.layout.get(&104), Some(&5));
         assert_eq!(e.layout.len(), 60);
+    }
+
+    /// An empty plan must be a no-op: nothing in the layout means nothing to move, so the
+    /// bag is untouched when you hit Apply.
+    #[test]
+    fn empty_plan_produces_no_moves_until_something_is_dragged_in() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.set_empty_plan(true);
+        assert!(e.layout.is_empty(), "the planned bag must start blank");
+        assert!(e.diff().is_empty(), "an untouched empty plan must move nothing");
+
+        // drag item 5 into slot 20
+        e.place(5, 20);
+        let moves = e.diff();
+        assert_eq!(moves.len(), 1, "only the dragged item moves: {moves:?}");
+        assert_eq!(moves[0].item, 5);
+        assert_eq!(moves[0].to, 20);
+    }
+
+    /// Dropping onto a slot that a not-yet-placed item still holds must keep that item in
+    /// the plan - otherwise the apply would overwrite it.
+    #[test]
+    fn dropping_onto_a_held_slot_keeps_the_occupant() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        // item 9 sits in slot 9; drag item 5 (slot 5) onto slot 9
+        e.set_empty_plan(true);
+        e.place(5, 9);
+        assert_eq!(e.layout.get(&9), Some(&5), "the dragged item takes the slot");
+        assert!(
+            e.layout.values().any(|v| *v == 9),
+            "the previous occupant must still be in the plan: {:?}",
+            e.layout
+        );
+        assert_eq!(e.layout.len(), 2, "a swap is two entries: the dragged item and the displaced one");
+    }
+
+    /// Turning it back off restores the copy of the live bag.
+    #[test]
+    fn turning_empty_off_restores_the_copy() {
+        let mut e = editor((1..=6u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        let copy = e.layout.clone();
+        e.set_empty_plan(true);
+        assert!(e.layout.is_empty());
+        e.set_empty_plan(false);
+        assert_eq!(e.layout, copy);
     }
 
 }

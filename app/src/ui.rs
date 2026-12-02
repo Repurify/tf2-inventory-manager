@@ -321,6 +321,10 @@ struct Filters {
     halloween_only: bool,
     /// show only one copy of each unique weapon (the game's "hide duplicates" idea)
     hide_dupes: bool,
+    /// show only items that are not in the plan yet (empty-plan mode)
+    missing_only: bool,
+    /// ids still missing from the plan, filled in by App before drawing
+    unplaced_items: std::collections::BTreeSet<u64>,
     /// ids hidden by `hide_dupes` - filled in by App before drawing
     hidden_dupes: std::collections::HashSet<u64>,
     /// draw the item's quality colour as a frame (TF2 cl_showbackpackrarities)
@@ -338,6 +342,8 @@ impl Default for Filters {
             tradable_only: false,
             halloween_only: false,
             hide_dupes: false,
+            missing_only: false,
+            unplaced_items: Default::default(),
             hidden_dupes: Default::default(),
             rarity: true,
         }
@@ -351,6 +357,9 @@ const CLASSES: [&str; 10] = [
 impl Filters {
     fn matches(&self, i: &ItemView) -> bool {
         if self.hide_dupes && self.hidden_dupes.contains(&i.id) {
+            return false;
+        }
+        if self.missing_only && !self.unplaced_items.contains(&i.id) {
             return false;
         }
         let text = self.text.to_lowercase();
@@ -767,6 +776,8 @@ struct CellState {
     hovered: bool,
     /// filtered out by the current search/filter — TF2 greys these
     dim: bool,
+    /// in the live bag but not in the plan yet (empty-plan mode) - drawn with a bright ring
+    missing: bool,
     show_rarity: bool,
 }
 
@@ -778,6 +789,17 @@ fn paint_cell(
     state: CellState,
     label_px: f32,
 ) {
+
+    // "not in the plan yet" marker: a bright ring around the whole cell so the CURRENT side
+    // shows at a glance what still has to be dragged over
+    if state.missing {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            2.0,
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(120, 210, 255)),
+            egui::StrokeKind::Inside,
+        );
+    }
     // TF2's backpack slot: near-black well, brightening on hover, and a warm
     // cream frame + tint for the selection (BackpackItemSelectedBorder).
     let mut bg = if item.is_some() { SLOT_BG } else { SLOT_EMPTY };
@@ -1112,6 +1134,11 @@ impl eframe::App for App {
                 self.filters.hidden_dupes = hidden_duplicate_weapons(&plan.items);
             }
         }
+        self.filters.unplaced_items = self
+            .editor
+            .as_ref()
+            .map(|e| e.unplaced())
+            .unwrap_or_default();
         {
             // one-shot font atlas dump, only when explicitly asked for
             use std::sync::atomic::{AtomicU32, Ordering};
@@ -1212,6 +1239,16 @@ impl eframe::App for App {
                                 11.0,
                                 egui::Color32::from_rgb(235, 226, 202),
                                 320.0,
+                            );
+                        });
+                    labelled_check(ui, &mut self.filters.missing_only, "MISSING FROM PLAN")
+                        .on_hover_ui(|ui| {
+                            paint_text(
+                                ui,
+                                "SHOWS ONLY THE LIVE ITEMS THAT ARE NOT IN THE PLAN YET - USE IT TO FIND WHAT IS LEFT AFTER A CLEAR",
+                                11.0,
+                                egui::Color32::from_rgb(235, 226, 202),
+                                340.0,
                             );
                         });
                     labelled_check(ui, &mut self.filters.rarity, "RARITY BORDERS");
@@ -1345,7 +1382,17 @@ impl eframe::App for App {
                     let dirty = self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
                     let changes = self.editor.as_ref().map(|e| e.change_count()).unwrap_or(0);
 
-                    if !dirty && !self.applying {
+                    let missing = self.editor.as_ref().map(|e| e.unplaced().len()).unwrap_or(0);
+                    if missing > 0 && !self.applying {
+                        // refuse to apply a plan that does not account for every item
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{missing} ITEM(S) NOT IN THE PLAN - DRAG THEM IN, OR UNTICK EMPTY"
+                            ))
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(255, 205, 90)),
+                        );
+                    } else if !dirty && !self.applying {
                         ui.label(egui::RichText::new("PLANNED INVENTORY MATCHES THE LIVE BACKPACK").size(11.0).weak());
                     } else if self.applying {
                         ui.label(
@@ -1448,30 +1495,66 @@ impl eframe::App for App {
                             Tab::Planned => "EDITABLE - NOTHING SENT UNTIL APPLY",
                         };
                         ui.label(egui::RichText::new(hint).size(10.0).weak());
+                        if self.tab == Tab::Planned {
+                            ui.add_space(12.0);
+                            self.empty_plan_toggle(ui);
+                        }
                     }
                 });
                 ui.add_space(6.0);
                 match self.settings.layout {
                     crate::settings::LayoutMode::SideBySide => {
-                        // both bags at once: left is the truth from Steam, right is the plan
+                        // Both bags at once, each pinned to an exact half. `ui.columns` lets a
+                        // wide grid grow past its share, which pushed the planned bag off the
+                        // right edge of the window.
                         let area = ui.available_rect_before_wrap();
-                        ui.columns(2, |cols| {
-                            cols[0].label(
-                                egui::RichText::new("CURRENT - LIVE FROM STEAM, READ ONLY")
-                                    .size(9.5)
-                                    .color(egui::Color32::from_rgb(170, 161, 137)),
+                        let gap = 10.0;
+                        let half = ((area.width() - gap * 3.0) * 0.5).max(200.0);
+                        let left = egui::Rect::from_min_size(
+                            egui::pos2(area.left() + gap, area.top()),
+                            egui::vec2(half, area.height()),
+                        );
+                        let right = egui::Rect::from_min_size(
+                            egui::pos2(area.left() + gap * 2.0 + half, area.top()),
+                            egui::vec2(half, area.height()),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                            // fixed-height header rows: the EMPTY checkbox on the right is
+                            // taller than a plain label, which pushed the planned grid down
+                            // a few points and broke the alignment
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(half, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new("CURRENT - LIVE FROM STEAM, READ ONLY")
+                                            .size(9.5)
+                                            .color(egui::Color32::from_rgb(170, 161, 137)),
+                                    );
+                                },
                             );
-                            self.backpack(&mut cols[0], &plan, false);
-                            cols[1].label(
-                                egui::RichText::new("PLANNED - EDITABLE, NOTHING SENT UNTIL APPLY")
-                                    .size(9.5)
-                                    .color(egui::Color32::from_rgb(170, 161, 137)),
-                            );
-                            self.backpack(&mut cols[1], &plan, true);
+                            self.backpack(ui, &plan, false, Some(half));
                         });
-                        // hairline between the two bags, so the halves read as separate
-                        // panels rather than one wide grid
-                        let x = area.center().x;
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(half, 18.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "PLANNED - EDITABLE, NOTHING SENT UNTIL APPLY",
+                                        )
+                                        .size(9.5)
+                                        .color(egui::Color32::from_rgb(170, 161, 137)),
+                                    );
+                                    ui.add_space(10.0);
+                                    self.empty_plan_toggle(ui);
+                                },
+                            );
+                            self.backpack(ui, &plan, true, Some(half));
+                        });
+                        // hairline between the two bags
+                        let x = area.left() + gap * 1.5 + half;
                         ui.painter_at(area).line_segment(
                             [
                                 egui::pos2(x, area.top() + 4.0),
@@ -1482,8 +1565,19 @@ impl eframe::App for App {
                     }
                     crate::settings::LayoutMode::Tabs => {
                         let editable = self.tab == Tab::Planned;
-                        self.backpack(ui, &plan, editable);
+                        self.backpack(ui, &plan, editable, None);
                     }
+                }
+
+                // A release that no cell and no page button consumed cancels the drag. This
+                // has to happen ONCE per frame, after both panels have drawn: running it at
+                // the end of backpack() meant the left panel cleared `dragging` before the
+                // right panel could accept the drop.
+                if ui.input(|i| i.pointer.any_released()) {
+                    if let Some(e) = &mut self.editor {
+                        e.dragging = None;
+                    }
+                    self.page_hover = None;
                 }
             });
 
@@ -1590,6 +1684,25 @@ fn labelled_check(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Res
 }
 
 impl App {
+
+    /// "EMPTY" switch above the planned bag: start from a blank layout so items can be
+    /// dragged in from CURRENT one at a time.
+    fn empty_plan_toggle(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.editor.as_ref().map(|e| e.empty_plan).unwrap_or(false);
+        let before = on;
+        labelled_check(ui, &mut on, "EMPTY");
+        if on != before {
+            if let Some(e) = &mut self.editor {
+                e.set_empty_plan(on);
+            }
+            self.message = if on {
+                "PLANNED BAG CLEARED - DRAG ITEMS ACROSS FROM CURRENT".into()
+            } else {
+                "PLANNED BAG RESET TO A COPY OF CURRENT".into()
+            };
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context, was_open: bool) {
         let mut open = self.show_settings;
         let before = self.settings.layout;
@@ -1654,11 +1767,13 @@ impl App {
 
 impl App {
     /// Draw the active backpack: 10x5 grid, centred, plus the page strip.
-    fn backpack(&mut self, ui: &mut egui::Ui, plan: &Plan, editable: bool) {
+    fn backpack(&mut self, ui: &mut egui::Ui, plan: &Plan, editable: bool, width: Option<f32>) {
         let pages = (plan.slots / PER_PAGE).max(plan.pages).max(1);
         let page = if editable { self.page_plan } else { self.page_live };
 
-        let panel_w = ui.max_rect().width();
+        // an explicit width wins: in side-by-side the panel rect is pinned, but
+        // ui.max_rect() can still report the parent's width and blow the cells up
+        let panel_w = width.unwrap_or_else(|| ui.max_rect().width());
         let avail_h = ui.available_height();
         // The bag grows with the window instead of staying at a fixed size and collecting
         // margins: 104 pt cells at the design width, up to 2x that on a maximised window.
@@ -1685,6 +1800,14 @@ impl App {
 
         let start = (page - 1) * PER_PAGE + 1;
         let mut clicked: Option<(u32, Option<u64>, bool, bool, bool)> = None;
+        // empty-plan mode: what is still missing from the plan (highlighted on the left) and
+        // whether the CURRENT side should dim the items already dragged over
+        let unplaced: std::collections::BTreeSet<u64> = self
+            .editor
+            .as_ref()
+            .map(|e| e.unplaced())
+            .unwrap_or_default();
+        let empty_mode = self.editor.as_ref().map(|e| e.empty_plan).unwrap_or(false);
 
         for row in 0..ROWS {
             ui.horizontal(|ui| {
@@ -1692,9 +1815,13 @@ impl App {
                 ui.add_space(pad_x);
                 for col in 0..COLS {
                     let pos = start + row * COLS + col;
+                    // the CURRENT panel is read-only, but in side-by-side it is the source
+                    // you drag *from*, so its cells must still sense drags
+                    let drag_source = editable
+                        || self.settings.layout == crate::settings::LayoutMode::SideBySide;
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(cell, cell),
-                        if editable {
+                        if drag_source {
                             egui::Sense::click_and_drag()
                         } else {
                             egui::Sense::hover()
@@ -1712,7 +1839,12 @@ impl App {
                         && item_id
                             .map(|id| self.filters.hidden_dupes.contains(&id))
                             .unwrap_or(false);
-                    let item = if hidden_by_dupe_filter {
+                    let hidden_by_missing_filter = self.filters.missing_only
+                        && !editable
+                        && item_id
+                            .map(|id| !self.filters.unplaced_items.contains(&id))
+                            .unwrap_or(false);
+                    let item = if hidden_by_dupe_filter || hidden_by_missing_filter {
                         None
                     } else {
                         item_id.and_then(|id| plan.items.iter().find(|i| i.id == id))
@@ -1726,7 +1858,14 @@ impl App {
                                     .unwrap_or(false)
                             })
                             .unwrap_or(false);
-                    let dim = editable && item.map(|i| !self.filters.matches(i)).unwrap_or(false);
+                    let missing = !editable
+                        && item_id.map(|id| unplaced.contains(&id)).unwrap_or(false);
+                    // on the CURRENT side of an empty plan, items already placed are dimmed
+                    let dim = if editable {
+                        item.map(|i| !self.filters.matches(i)).unwrap_or(false)
+                    } else {
+                        empty_mode && item_id.is_some() && !missing
+                    };
                     let tex = item.and_then(|i| self.tex(i));
 
                     paint_cell(
@@ -1738,10 +1877,25 @@ impl App {
                             selected,
                             hovered: resp.hovered(),
                             dim,
+                            missing,
                             show_rarity: self.filters.rarity,
                         },
                         label_px,
                     );
+
+                    // a drag can begin on either panel in side-by-side; the drop is handled
+                    // by the editable one
+                    if drag_source && !hidden_by_dupe_filter {
+                        let r = resp.clone();
+                        if r.drag_started() {
+                            if let (Some(e), Some(id)) = (&mut self.editor, item_id) {
+                                if !e.selection.contains(&id) {
+                                    e.select_only(id);
+                                }
+                                e.dragging = Some(id);
+                            }
+                        }
+                    }
 
                     if editable && !hidden_by_dupe_filter {
                         let r = resp.clone();
@@ -1751,20 +1905,16 @@ impl App {
                             let toggle = m.command || m.ctrl || m.alt;
                             clicked = Some((pos, item_id, m.shift, toggle, m.alt));
                         }
-                        // In side-by-side the left panel is the source you drag *from*,
-                        // so a drag may start on a read-only bag; the drop lands on the
-                        // editable one (or the same one, which just re-orders).
-                        let drag_from_here = editable
-                            || self.settings.layout == crate::settings::LayoutMode::SideBySide;
-                        if drag_from_here && r.drag_started() {
-                            if let (Some(e), Some(id)) = (&mut self.editor, item_id) {
-                                if !e.selection.contains(&id) {
-                                    e.select_only(id);
-                                }
-                                e.dragging = Some(id);
-                            }
-                        }
-                        if r.contains_pointer()
+                        // Geometry, not `contains_pointer()`: while a drag is in progress
+                        // the widget it started on owns the pointer, so every other cell
+                        // reports contains_pointer() == false and the drop never lands.
+                        let pointer_here = ui.input(|i| {
+                            i.pointer
+                                .interact_pos()
+                                .map(|p| rect.contains(p))
+                                .unwrap_or(false)
+                        });
+                        if pointer_here
                             && ui.input(|i| i.pointer.any_released())
                             && self.editor.as_ref().and_then(|e| e.dragging).is_some()
                         {
@@ -1908,13 +2058,7 @@ impl App {
             self.page_hover = None;
         }
 
-        // Only now: a release that no cell and no page button consumed cancels the drag.
-        if ui.input(|i| i.pointer.any_released()) {
-            if let Some(e) = &mut self.editor {
-                e.dragging = None;
-            }
-            self.page_hover = None;
-        }
+
 
         if let Some((pos, item_id, shift, toggle, _alt)) = clicked {
             if let Some(e) = &mut self.editor {

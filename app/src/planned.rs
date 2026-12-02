@@ -136,6 +136,7 @@ mod tests {
             selection: Default::default(),
             anchor: None,
             dragging: None,
+            empty_plan: false,
         }
     }
 
