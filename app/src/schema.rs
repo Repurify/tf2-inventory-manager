@@ -44,7 +44,7 @@ pub struct ItemDef {
 /// install and against SteamTracking/GameTracking-TF2). The mapping comes from the
 /// schema overview payload (`paintkits`), mirrored as a static table in
 /// `assets/paintkits.json`, so "Paintkit 391" can be shown as "Smissmas Sweater".
-fn paintkit_name(id: u32) -> Option<&'static str> {
+pub fn paintkit_name(id: u32) -> Option<&'static str> {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<String, String>> =
         std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
@@ -137,6 +137,10 @@ pub struct Schema {
     pub qualities: HashMap<String, u32>,
     /// localization tokens (TF_Weapon_Scattergun -> "Scattergun")
     pub tokens: HashMap<String, String>,
+    /// paintkit id -> the war paint item that carries it, built on first use. A decorated
+    /// weapon only stores the paintkit id (attribute 834), so this is how it finds the
+    /// paint's name, grade and artwork.
+    pub(crate) paintkit_to_def: std::sync::OnceLock<HashMap<u32, u32>>,
 }
 
 impl Schema {
@@ -202,7 +206,7 @@ impl Schema {
         }
 
         // War paint grades: item_collections groups paint defs under a rarity key.
-        let mut paint_grades = HashMap::new();
+        let mut paint_grades: HashMap<String, String> = HashMap::new();
         if let Some(collections) = vdf::get_obj(&root, "item_collections") {
             for (_, collection) in collections {
                 let Value::Obj(collection) = collection else { continue };
@@ -210,22 +214,75 @@ impl Schema {
                 for (rarity, bucket) in items_block {
                     let Value::Obj(bucket) = bucket else { continue };
                     for (item_name, _) in bucket {
-                        if item_name.starts_with("Paintkit ") {
-                            paint_grades.insert(item_name.clone(), rarity.clone());
+                        // newer kits are stubs called "Paintkit 391"; the older ones are
+                        // listed under their material name (powerhouse_stickybomblauncher_
+                        // liquidasset). Both name the paint def, so keep every entry.
+                        match paint_grades.get(item_name) {
+                            // a name listed twice: keep the pick deterministic
+                            Some(old) if old.as_str() < rarity.as_str() => {}
+                            _ => {
+                                paint_grades.insert(item_name.clone(), rarity.clone());
+                            }
                         }
                     }
                 }
             }
         }
 
-        Ok(Schema { paint_grades, items, attributes, qualities, tokens: HashMap::new() })
+        Ok(Schema {
+            paint_grades,
+            items,
+            attributes,
+            qualities,
+            tokens: HashMap::new(),
+            paintkit_to_def: std::sync::OnceLock::new(),
+        })
     }
 
 
     /// War paint grade for a paint def: the rarity key from item_collections.
     pub fn paint_grade(&self, defindex: u32) -> Option<&str> {
         let def = self.items.get(&defindex)?;
-        self.paint_grades.get(&def.name).map(|s| s.as_str())
+        if let Some(g) = self.paint_grades.get(&def.name) {
+            return Some(g.as_str());
+        }
+        // older kits are named after their material, not "Paintkit N", so fall back to the
+        // id they carry
+        def.paintkit.and_then(|pk| self.grade_for_paintkit_id(pk))
+    }
+
+    /// Grade from the paintkit id itself, which is how `item_collections` keys them.
+    pub fn grade_for_paintkit_id(&self, paintkit: u32) -> Option<&str> {
+        self.paint_grades
+            .get(&format!("Paintkit {paintkit}"))
+            .map(|s| s.as_str())
+    }
+
+
+    /// The war paint item defindex that carries `paintkit`, if the schema has one.
+    pub fn warpaint_defindex(&self, paintkit: u32) -> Option<u32> {
+        let map = self.paintkit_to_def.get_or_init(|| {
+            let mut m = HashMap::new();
+            for (defindex, def) in &self.items {
+                if let Some(pk) = def.paintkit {
+                    // several defs can share a kit (styles/qualities); the lowest wins
+                    m.entry(pk).or_insert(*defindex);
+                }
+            }
+            m
+        });
+        map.get(&paintkit).copied()
+    }
+
+    /// Grade of a paintkit id: through the war paint def that carries it, falling back to
+    /// the "Paintkit N" stub name.
+    pub fn paint_grade_for_paintkit(&self, paintkit: u32) -> Option<&str> {
+        if let Some(def) = self.warpaint_defindex(paintkit).and_then(|d| self.items.get(&d)) {
+            if let Some(g) = self.paint_grades.get(&def.name) {
+                return Some(g.as_str());
+            }
+        }
+        self.grade_for_paintkit_id(paintkit)
     }
 
     /// The in-game grade name for a rarity key ("mythical" -> "COMMANDO").

@@ -34,8 +34,11 @@ pub struct ItemView {
     /// in-game description text (`item_description` localisation token)
     pub desc: String,
     /// war paint grade as a rarity key ("mythical"); None for everything else. War paints
-    /// are Unique but their border follows the grade, not the quality.
+    /// are Unique but their border follows the grade, not the quality. Decorated weapons
+    /// take their grade the same way, from the paintkit they carry.
     pub grade: Option<String>,
+    /// paintkit id from attribute 834, for decorated weapons
+    pub paintkit: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -275,11 +278,36 @@ pub fn build(session: &mut Session) -> Result<Plan> {
 
     let items = classified
         .iter()
-        .map(|c| ItemView {
+        .map(|c| {
+            // A decorated weapon carries its paint as attribute 834. That id resolves to a
+            // war paint item, which is where the skin's name, grade and artwork live.
+            let paintkit = c
+                .item
+                .attributes
+                .iter()
+                .find(|(def, _)| *def == 834)
+                .map(|(_, v)| *v);
+            let warpaint_def = paintkit.and_then(|pk| schema.warpaint_defindex(pk));
+            let grade = schema
+                .paint_grade(c.item.def_index)
+                .or_else(|| paintkit.and_then(|pk| schema.paint_grade_for_paintkit(pk)))
+                .map(|g| g.to_string());
+            let skin = paintkit.and_then(crate::schema::paintkit_name);
+            let name = match skin {
+                // the game names a decorated weapon after its skin
+                Some(kit) => format!("{kit} {}", c.name),
+                None => c.name.clone(),
+            };
+            let icon_url = if let Some(def) = warpaint_def {
+                crate::icons::warpaint_url(def)
+            } else {
+                community_icons.get(&c.item.id).cloned().unwrap_or_default()
+            };
+            ItemView {
             pos: c.item.position,
             id: c.item.id,
             defindex: c.item.def_index,
-            name: c.name.clone(),
+            name,
             quality: c.quality,
             slot: c.slot.clone(),
             class: if c.classes.is_empty() {
@@ -291,10 +319,16 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             halloween: c.halloween,
             craftable: c.craftable,
             tradable: c.tradable,
-            icon: c.def.map(|d| d.image_inventory.clone()).unwrap_or_default(),
-            icon_url: community_icons.get(&c.item.id).cloned().unwrap_or_default(),
+            icon: if warpaint_def.is_some() {
+                String::new() // no VPK texture for a painted weapon
+            } else {
+                c.def.map(|d| d.image_inventory.clone()).unwrap_or_default()
+            },
+            icon_url,
             desc: c.def.map(|d| schema.description(d)).unwrap_or_default(),
-            grade: schema.paint_grade(c.item.def_index).map(|g| g.to_string()),
+            grade,
+            paintkit,
+            }
         })
         .collect();
 

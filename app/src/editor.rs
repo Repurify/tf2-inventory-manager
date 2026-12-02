@@ -649,6 +649,7 @@ mod tests {
 
     fn item(id: u64, def: u32, class: &str, slot: &str, craftable: bool, tradable: bool) -> ItemView {
         ItemView {
+            paintkit: None,
             pos: 0,
             id,
             defindex: def,
@@ -735,7 +736,8 @@ mod tests {
             // single bat
             item(20, 0, "scout", "melee", true, true),
             // a strange weapon must be untouched
-            ItemView { quality: 11, ..item(30, 13, "scout", "primary", true, true) },
+            ItemView {
+                paintkit: None, quality: 11, ..item(30, 13, "scout", "primary", true, true) },
         ]);
         let report = e.dedupe_unique_weapons();
 

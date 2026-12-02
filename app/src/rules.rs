@@ -336,6 +336,7 @@ mod tests {
             qualities: Default::default(),
             tokens: Default::default(),
             paint_grades: Default::default(),
+            paintkit_to_def: Default::default(),
         };
         let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None };
         let it = item(13, QUALITY_UNIQUE, 0, vec![(2025, 2)]);

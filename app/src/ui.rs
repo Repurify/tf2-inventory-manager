@@ -2232,18 +2232,11 @@ impl App {
                         }
                     }
                     None => {
-                        // Click-to-move: with something selected, clicking an empty slot
-                        // moves the selection there (same insert rules as a drag). With
-                        // nothing selected there is nothing to move, so just clear.
-                        if e.selection.is_empty() {
+                        // Clicking empty space clears the selection. Moving is a drag
+                        // - a stray click must never relocate anything.
+                        if !e.selection.is_empty() {
+                            e.selection.clear();
                             self.message.clear();
-                        } else {
-                            let n = e.selection.len();
-                            e.move_selection_to(pos);
-                            let page_hit = (pos - 1) / crate::editor::SLOTS_PER_PAGE + 1;
-                            self.page_plan = page_hit;
-                            self.message =
-                                format!("MOVED {n} ITEM(S) TO PAGE {page_hit}, SLOT {pos}");
                         }
                     }
                 }
@@ -2421,6 +2414,7 @@ mod dupe_filter_tests {
 
     fn item(id: u64, defindex: u32, craftable: bool, tradable: bool) -> ItemView {
         ItemView {
+            paintkit: None,
             pos: id as u32,
             id,
             defindex,
@@ -2485,6 +2479,7 @@ mod icon_pick_tests {
 
     fn item(name: &str, icon: &str, icon_url: &str) -> ItemView {
         ItemView {
+            paintkit: None,
             pos: 1,
             id: 1,
             defindex: 16391,

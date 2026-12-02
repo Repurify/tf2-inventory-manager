@@ -143,3 +143,17 @@ rarity; the grade is only expressed by which rarity bucket of `item_collections`
     ancient   ELITE       235  75  75   (#EB4B4B)   <- schema key ancient,   display Elite
 
 Verified: 16391 Smissmas Sweater = mythical (Commando), 16390 Dragon Slayer = ancient.
+
+## Decorated weapons
+
+A decorated weapon stores only a paintkit id (attribute 834). Everything else comes from the
+war paint item that carries that kit:
+
+- the paint def's `paintkit_proto_def_index` gives the reverse map (kit -> war paint defindex)
+- the skin name comes from `assets/paintkits.json` (kit id -> name)
+- the grade comes from `item_collections`, and the border uses the grade colour, not the flat
+  Decorated white
+- the artwork comes from `https://itempedia.tf/assets/warpaint/<warpaint defindex>.png`
+
+Older kits are listed in `item_collections` under their material name
+(`powerhouse_stickybomblauncher_liquidasset`), newer ones as `Paintkit 391`; both are read.

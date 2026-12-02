@@ -566,6 +566,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
         }
         let d: &schema::ItemDef = pool[(n as usize * 13 + n as usize / 5) % pool.len()];
         items.push(pipeline::ItemView {
+            paintkit: None,
             pos: items.len() as u32 + 1,
             id: 7_000_000_000 + n as u64,
             defindex: d.defindex,
@@ -603,6 +604,33 @@ fn demo_plan() -> Result<pipeline::Plan> {
 
 /// Dump a single definition with its resolved prefab chain.
 /// Reads cache/items_game.txt directly, so it works with Steam closed.
+
+/// What a decorated weapon would show for a given paintkit id: the skin name, its grade,
+/// the war paint item behind it, and the artwork URL.
+fn cmd_skin(paintkit: u32) -> anyhow::Result<()> {
+    let schema = pipeline::load_cached_schema()?;
+    println!("paintkit {paintkit}");
+    println!("  name        {:?}", crate::schema::paintkit_name(paintkit));
+    println!(
+        "  grade       {:?} -> {:?}",
+        schema.paint_grade_for_paintkit(paintkit),
+        schema
+            .paint_grade_for_paintkit(paintkit)
+            .and_then(crate::schema::grade_name)
+    );
+    match schema.warpaint_defindex(paintkit) {
+        Some(def) => {
+            println!("  warpaint     {def}");
+            println!("  artwork      {}", crate::icons::warpaint_url(def));
+            if let Some(d) = schema.items.get(&def) {
+                println!("  paint name   {}", d.name);
+            }
+        }
+        None => println!("  warpaint     (not in schema)"),
+    }
+    Ok(())
+}
+
 fn cmd_def(defindex: u32) -> Result<()> {
     let schema = pipeline::load_cached_schema()?;
     let def = schema
@@ -836,6 +864,13 @@ fn run() -> Result<()> {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| anyhow::anyhow!("usage: tf2-sorter def <defindex>"))?;
             cmd_def(idx)
+        }
+        "skin" => {
+            let pk: u32 = args
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| anyhow::anyhow!("usage: tf2-sorter skin <paintkit id>"))?;
+            cmd_skin(pk)
         }
         "vpkfind" => {
             let needle = args
