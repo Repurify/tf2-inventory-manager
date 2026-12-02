@@ -130,6 +130,7 @@ mod tests {
                 web_api_key: "ABC123".into(),
                 zoom: 1.3,
                 auto_zoom: false,
+                remember_layout: false,
                 sharp_text: true,
             },
         )

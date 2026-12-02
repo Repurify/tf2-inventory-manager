@@ -1593,6 +1593,16 @@ impl eframe::App for App {
                             );
                         });
                     labelled_check(ui, &mut self.filters.rarity, "RARITY BORDERS");
+                    ui.separator();
+                    let remember_before = self.settings.remember_layout;
+                    labelled_check(ui, &mut self.settings.remember_layout, "REMEMBER LAYOUT");
+                    if self.settings.remember_layout != remember_before {
+                        if let Err(err) =
+                            crate::settings::save(&crate::settings::path(), &self.settings)
+                        {
+                            eprintln!("[settings] save failed: {err}");
+                        }
+                    }
 
                     ui.separator();
                     // The button selects whatever passes the filters above, so name it after

@@ -820,6 +820,7 @@ mod tests {
             dragging: None,
             empty_plan: false,
             drag_from_plan: false,
+            remember_layout: true,
             overflow: crate::settings::MoveOverflow::StayOnPage,
             history: Vec::new(),
             future: Vec::new(),
@@ -1339,6 +1340,23 @@ mod tests {
         e.move_selection_to(51);
         for (src, dst) in [(1u64, 51u32), (2, 52), (3, 53), (4, 54), (5, 55), (46, 96), (47, 97)] {
             assert_eq!(e.layout.get(&dst), Some(&src), "slot {src} -> {dst}: {:?}", e.layout);
+        }
+        assert_eq!(e.layout.len(), 7);
+    }
+
+    /// With the "remember layout" tick off the same scattered selection packs tightly.
+    #[test]
+    fn remember_layout_off_packs_the_selection() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.set_empty_plan(true);
+        e.remember_layout = false;
+        e.selection = [1u64, 2, 3, 4, 5, 46, 47].into_iter().collect();
+        e.anchor = Some(1);
+        e.move_selection_to(51);
+        for (i, id) in [1u64, 2, 3, 4, 5, 46, 47].iter().enumerate() {
+            let slot = 51 + i as u32;
+            assert_eq!(e.layout.get(&slot), Some(id), "packed at {slot}: {:?}", e.layout);
         }
         assert_eq!(e.layout.len(), 7);
     }
