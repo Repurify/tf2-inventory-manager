@@ -582,6 +582,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
             tradable: n % 7 != 0,
             icon: d.image_inventory.clone(),
             icon_url: String::new(),
+            icon_url_alt: String::new(),
             desc: schema.description(d),
             grade: schema.paint_grade(d.defindex).map(|g| g.to_string()),
         });
@@ -607,7 +608,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
 
 /// What a decorated weapon would show for a given paintkit id: the skin name, its grade,
 /// the war paint item behind it, and the artwork URL.
-fn cmd_skin(paintkit: u32) -> anyhow::Result<()> {
+fn cmd_skin(paintkit: u32, weapon: Option<u32>, wear: u32) -> anyhow::Result<()> {
     let schema = pipeline::load_cached_schema()?;
     println!("paintkit {paintkit}");
     println!("  name        {:?}", crate::schema::paintkit_name(paintkit));
@@ -627,6 +628,11 @@ fn cmd_skin(paintkit: u32) -> anyhow::Result<()> {
             }
         }
         None => println!("  warpaint     (not in schema)"),
+    }
+    if let Some(w) = weapon {
+        println!(
+            "  render       https://scrap.tf/img/items/warpaint/{w}_{paintkit}_{wear}_0.png"
+        );
     }
     Ok(())
 }
@@ -869,8 +875,10 @@ fn run() -> Result<()> {
             let pk: u32 = args
                 .get(1)
                 .and_then(|s| s.parse().ok())
-                .ok_or_else(|| anyhow::anyhow!("usage: tf2-sorter skin <paintkit id>"))?;
-            cmd_skin(pk)
+                .ok_or_else(|| anyhow::anyhow!("usage: tf2-sorter skin <paintkit id> [weapon defindex] [wear]"))?;
+            let weapon: Option<u32> = args.get(2).and_then(|s| s.parse().ok());
+            let wear: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+            cmd_skin(pk, weapon, wear)
         }
         "vpkfind" => {
             let needle = args

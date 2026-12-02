@@ -52,7 +52,7 @@ const PER_PAGE: u32 = COLS * ROWS;
 /// testable without a VPK index.
 pub enum IconPick {
     Vpk(String),
-    Url(String),
+    Url(String, Option<String>),
 }
 
 /// Precedence: war paint pattern > VPK texture > community icon > VPK fallback.
@@ -63,16 +63,22 @@ pub fn pick_icon(it: &crate::pipeline::ItemView, vpk_ok: bool) -> Option<(u64, I
     if it.name.to_uppercase().ends_with("WAR PAINT") {
         return Some((
             it.defindex as u64,
-            IconPick::Url(crate::icons::warpaint_url(it.defindex)),
+            IconPick::Url(crate::icons::warpaint_url(it.defindex), None),
         ));
     }
     if vpk_ok {
         return Some((it.defindex as u64, IconPick::Vpk(it.icon.clone())));
     }
     if !it.icon_url.is_empty() {
+        let alt = if it.icon_url_alt.is_empty() {
+            None
+        } else {
+            Some(it.icon_url_alt.clone())
+        };
         return Some((
+            // the alt matters: a painted render that 404s falls back to the skin artwork
             crate::icons::url_key(&it.icon_url),
-            IconPick::Url(it.icon_url.clone()),
+            IconPick::Url(it.icon_url.clone(), alt),
         ));
     }
     if !it.icon.is_empty() {
@@ -121,6 +127,7 @@ pub fn run_demo(plan: Plan) -> eframe::Result<()> {
     let (cmd_tx, cmd_rx) = channel::<Command>();
     drop(cmd_rx);
     let store = Arc::new(IconStore::new(&crate::icons::tf_dir().unwrap_or_default()));
+    store.prune(400 * 1024 * 1024); // 400 MB of cached icons is plenty
     let (req_tx, req_rx) = channel::<IconRequest>();
     let (icon_tx, icon_rx) = channel::<(u64, u32, u32, Vec<u8>)>();
     crate::icons::spawn_worker(store.clone(), req_rx, icon_tx);
@@ -152,6 +159,7 @@ pub fn run() -> eframe::Result<()> {
     std::thread::spawn(move || worker(msg_tx, cmd_rx));
 
     let store = Arc::new(IconStore::new(&crate::icons::tf_dir().unwrap_or_default()));
+    store.prune(400 * 1024 * 1024); // 400 MB of cached icons is plenty
     let (req_tx, req_rx) = channel::<IconRequest>();
     let (icon_tx, icon_rx) = channel::<(u64, u32, u32, Vec<u8>)>();
     crate::icons::spawn_worker(store.clone(), req_rx, icon_tx);
@@ -547,7 +555,9 @@ impl App {
             pick.0,
             match pick.1 {
                 IconPick::Vpk(path) => crate::icons::IconSource::Vpk(path),
-                IconPick::Url(url) => crate::icons::IconSource::Url(url),
+                IconPick::Url(url, fallback) => {
+                    crate::icons::IconSource::Url { url, fallback }
+                }
             },
         ))
     }
@@ -2200,10 +2210,13 @@ impl App {
                             let had = e.dragging.take();
                             if had.is_some() {
                                 let n = e.selection.len().max(1);
-                                e.move_selection_to_page(p);
+                                // fill that page's empty slots; never displace or wrap
                                 self.page_plan = p;
-                                self.message =
-                                    format!("moved {n} item(s) to page {p}");
+                                self.message = if e.move_selection_to_page_gap(p) {
+                                    format!("moved {n} item(s) to page {p}")
+                                } else {
+                                    format!("page {p} has no room for {n} item(s)")
+                                };
                             }
                         }
                         self.page_hover = None;
@@ -2226,7 +2239,8 @@ impl App {
                         } else if toggle {
                             e.toggle(id);
                         } else if e.selection.len() == 1 && e.selection.contains(&id) {
-                            // already the only selected item: leave it selected
+                            // click it again to let go
+                            e.selection.clear();
                         } else {
                             e.select_only(id);
                         }
@@ -2428,6 +2442,7 @@ mod dupe_filter_tests {
             tradable,
             icon: String::new(),
             icon_url: String::new(),
+            icon_url_alt: String::new(),
             desc: String::new(),
             grade: None,
         }
@@ -2493,6 +2508,7 @@ mod icon_pick_tests {
             tradable: true,
             icon: icon.to_string(),
             icon_url: icon_url.to_string(),
+            icon_url_alt: String::new(),
             desc: String::new(),
             grade: Some("mythical".into()),
         }
@@ -2504,7 +2520,7 @@ mod icon_pick_tests {
     fn war_paint_wins_over_the_generic_community_icon() {
         let it = item("Smissmas Sweater War Paint", "", "abc123");
         match pick_icon(&it, false) {
-            Some((key, IconPick::Url(url))) => {
+            Some((key, IconPick::Url(url, _))) => {
                 assert_eq!(key, 16391);
                 assert!(url.contains("/assets/warpaint/16391.png"), "{url}");
             }

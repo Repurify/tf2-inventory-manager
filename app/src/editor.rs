@@ -170,6 +170,41 @@ impl Editor {
         self.dragging = None;
     }
 
+
+    /// Drop a selection on a page tab: it goes into that page's free slots in reading
+    /// order, without displacing anything. Returns false when the page has no room.
+    pub fn move_selection_to_page_gap(&mut self, page: u32) -> bool {
+        let first = page.saturating_sub(1) * SLOTS_PER_PAGE + 1;
+        let last = first + SLOTS_PER_PAGE - 1;
+        if first < 1 || last > self.slots {
+            return false;
+        }
+        let mut ids: Vec<u64> = self
+            .selection
+            .iter()
+            .copied()
+            .filter(|id| self.slot_of(*id).is_some())
+            .collect();
+        ids.sort_by_key(|id| self.slot_of(*id).unwrap_or(u32::MAX));
+        if ids.is_empty() {
+            return false;
+        }
+        let free: Vec<u32> = (first..=last)
+            .filter(|s| !self.layout.contains_key(s))
+            .collect();
+        if free.len() < ids.len() {
+            return false;
+        }
+        self.checkpoint();
+        for (id, slot) in ids.iter().zip(free.iter()) {
+            if let Some(from) = self.slot_of(*id) {
+                self.layout.remove(&from);
+            }
+            self.layout.insert(*slot, *id);
+        }
+        true
+    }
+
     // ---------------------------------------------------------------- undo / redo
 
     fn snapshot(&self) -> Snapshot {
@@ -663,6 +698,7 @@ mod tests {
             tradable,
             icon: String::new(),
             icon_url: String::new(),
+            icon_url_alt: String::new(),
             desc: String::new(),
             grade: None,
         }

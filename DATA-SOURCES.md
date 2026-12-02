@@ -157,3 +157,18 @@ war paint item that carries that kit:
 
 Older kits are listed in `item_collections` under their material name
 (`powerhouse_stickybomblauncher_liquidasset`), newer ones as `Paintkit 391`; both are read.
+
+## Painted-weapon renders
+
+There is no painted-weapon image in Valve's files: the TF2 client draws decorated weapons by
+rendering the model with the warpaint material, so the backpack icon has no static asset. The
+closest available renders are published by scrap.tf:
+
+`https://scrap.tf/img/items/warpaint/<weapon defindex>_<paintkit>_<wear>_<style>.png`
+
+- paintkit: attribute 834 (`paintkit_proto_def_index`)
+- wear: attribute 749 (`texture_wear_default`, float -> Factory New 1 .. Battle Scarred 5)
+- style: 0
+
+An unknown combination answers with a ~600 byte "?" placeholder; the icon loader treats
+anything under 1500 bytes as a miss and falls back to the war paint artwork on itempedia.

@@ -65,7 +65,51 @@ impl IconStore {
     }
 
     /// Load an icon from Steam's economy CDN (defs with no VPK texture).
-    pub fn load_url(&self, icon_url: &str) -> Option<(u32, u32, Vec<u8>)> {
+    /// Keep the icon cache from growing without bound: if it passes `limit` bytes, drop the
+    /// oldest files until it is back under. Cheap, runs once when the worker starts.
+    pub fn prune(&self, limit: u64) {
+        let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
+            return;
+        };
+        let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, meta.len(), e.path()))
+            })
+            .collect();
+        let total: u64 = files.iter().map(|f| f.1).sum();
+        if total <= limit {
+            return;
+        }
+        files.sort_by_key(|f| f.0);
+        let mut left = total;
+        for (_, len, path) in files {
+            if left <= limit {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                left = left.saturating_sub(len);
+            }
+        }
+    }
+
+    pub fn load_url(&self, icon_url: &str, fallback: Option<&str>) -> Option<(u32, u32, Vec<u8>)> {
+        let got = self.load_one_url(icon_url, true);
+        if got.is_some() {
+            return got;
+        }
+        match fallback {
+            Some(alt) => self.load_one_url(alt, false),
+            None => None,
+        }
+    }
+
+    fn load_one_url(&self, icon_url: &str, missing_is_placeholder: bool) -> Option<(u32, u32, Vec<u8>)> {
         let key = url_key(icon_url);
         let cache = self.cache_dir.join(format!("u_{key:016x}.rgba"));
         if let Some(img) = read_cache(&cache) {
@@ -87,6 +131,10 @@ impl IconStore {
             .call()
             .ok()?;
         let bytes = resp.body_mut().read_to_vec().ok()?;
+        // scrap.tf answers an unknown weapon/paint combo with a ~600 byte "?" icon
+        if missing_is_placeholder && bytes.len() < 1500 {
+            return None;
+        }
         let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
         let (w, h) = img.dimensions();
         let rgba = img.into_raw();
@@ -173,7 +221,11 @@ pub struct IconRequest {
 /// defs Valve never shipped a backpack texture for.
 pub enum IconSource {
     Vpk(String),
-    Url(String),
+    /// url, plus a second URL to try when the first is missing or a placeholder
+    Url {
+        url: String,
+        fallback: Option<String>,
+    },
 }
 
 
@@ -197,7 +249,9 @@ pub fn spawn_worker(
         while let Ok(req) = rx.recv() {
             let got = match &req.source {
                 IconSource::Vpk(path) => store.load(path),
-                IconSource::Url(url) => store.load_url(url),
+                IconSource::Url { url, fallback } => {
+                    store.load_url(url, fallback.as_deref())
+                }
             };
             if let Some((w, h, rgba)) = got {
                 if tx.send((req.key, w, h, rgba)).is_err() {

@@ -29,8 +29,11 @@ pub struct ItemView {
     pub tradable: bool,
     /// `image_inventory` path, e.g. "backpack/weapons/c_models/c_scattergun"
     pub icon: String,
-    /// Steam economy `icon_url`, used when the VPK has no texture for this def
+    /// Steam economy `icon_url`, used when the VPK has no texture for this def. For a
+    /// decorated weapon this is the painted render.
     pub icon_url: String,
+    /// second URL to try when the first one 404s
+    pub icon_url_alt: String,
     /// in-game description text (`item_description` localisation token)
     pub desc: String,
     /// war paint grade as a rarity key ("mythical"); None for everything else. War paints
@@ -39,6 +42,25 @@ pub struct ItemView {
     pub grade: Option<String>,
     /// paintkit id from attribute 834, for decorated weapons
     pub paintkit: Option<u32>,
+}
+
+/// TF2 wear goes Factory New .. Battle Scarred; scrap.tf numbers them 1..5.
+fn wear_bucket(bits: u32) -> u32 {
+    let f = f32::from_bits(bits);
+    if !f.is_finite() {
+        return 1;
+    }
+    if f < 0.07 {
+        1
+    } else if f < 0.15 {
+        2
+    } else if f < 0.38 {
+        3
+    } else if f < 0.45 {
+        4
+    } else {
+        5
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -129,9 +151,22 @@ pub fn load_cached_schema() -> Result<Schema> {
         apply_localization(&mut schema);
         return Ok(schema);
     }
-    let text = std::fs::read_to_string(cache)
-        .map_err(|e| anyhow::anyhow!("reading {}: {e}", cache.display()))?;
-    let mut schema = Schema::from_text(&text)?;
+    // A cache damaged by a kill, a full disk or a half-copied folder must never stop the
+    // app from starting: move it aside and rebuild instead.
+    let parsed = std::fs::read_to_string(cache)
+        .ok()
+        .and_then(|text| Schema::from_text(&text).ok());
+    let mut schema = match parsed {
+        Some(schema) => schema,
+        None => {
+            eprintln!("[schema] {} is unusable - rebuilding it", cache.display());
+            let bad = cache.with_extension("txt.bad");
+            let _ = std::fs::remove_file(&bad);
+            let _ = std::fs::rename(cache, &bad);
+            Schema::load_or_download(cache, SCHEMA_MIRROR)
+                .context("rebuilding the schema cache")?
+        }
+    };
     apply_localization(&mut schema);
     Ok(schema)
 }
@@ -298,10 +333,42 @@ pub fn build(session: &mut Session) -> Result<Plan> {
                 Some(kit) => format!("{kit} {}", c.name),
                 None => c.name.clone(),
             };
-            let icon_url = if let Some(def) = warpaint_def {
-                crate::icons::warpaint_url(def)
+            // Decorated weapons: scrap.tf publishes a render of the actual painted weapon,
+            // keyed by weapon, paintkit, wear and style. Valve ships no such image - the
+            // game renders the model live - so this is the closest thing to the backpack.
+            // wear lives in `texture_wear_default` (749), stored as a float
+            let wear_id = schema
+                .attributes
+                .get("texture_wear_default")
+                .copied()
+                .unwrap_or(749);
+            let applied_wear_id = schema
+                .attributes
+                .get("set_item_texture_wear")
+                .copied()
+                .unwrap_or(725);
+            let wear = c
+                .item
+                .attributes
+                .iter()
+                .find(|(d, _)| *d == wear_id)
+                .or_else(|| c.item.attributes.iter().find(|(d, _)| *d == applied_wear_id))
+                .map(|(_, bits)| wear_bucket(*bits))
+                .unwrap_or(1);
+            let icon_url = match (paintkit, warpaint_def) {
+                (Some(kit), Some(_)) => format!(
+                    "https://scrap.tf/img/items/warpaint/{}_{}_{}_0.png",
+                    c.item.def_index, kit, wear
+                ),
+                _ => community_icons.get(&c.item.id).cloned().unwrap_or_default(),
+            };
+            let icon_url_alt = if warpaint_def.is_some() {
+                format!(
+                    "https://scrap.tf/img/items/warpaint/{}_{}_{}_0.png",
+                    c.item.def_index, paintkit.unwrap_or(0), wear
+                )
             } else {
-                community_icons.get(&c.item.id).cloned().unwrap_or_default()
+                String::new()
             };
             ItemView {
             pos: c.item.position,
@@ -325,6 +392,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
                 c.def.map(|d| d.image_inventory.clone()).unwrap_or_default()
             },
             icon_url,
+            icon_url_alt,
             desc: c.def.map(|d| schema.description(d)).unwrap_or_default(),
             grade,
             paintkit,

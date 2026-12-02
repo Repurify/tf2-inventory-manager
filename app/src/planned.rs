@@ -117,6 +117,7 @@ mod tests {
             tradable: true,
             icon: String::new(),
             icon_url: String::new(),
+            icon_url_alt: String::new(),
             desc: String::new(),
             grade: None,
         }
