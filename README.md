@@ -7,6 +7,42 @@ credentials, no game server**.
 Built with Rust + egui. The backpack is drawn to look and behave like the in-game one: 10×5 slots
 per page, TF2 Build typeface, quality-tinted slots, drag an item between slots or across pages.
 
+[![Download for Windows](https://img.shields.io/badge/Download-v0.1.0_for_Windows-2f6f3e?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Repurify/tf2-inventory-manager/releases/latest)
+
+## Install (no coding needed)
+
+1. Click the **Download** button above — it opens the Releases page.
+2. Download **`TF2-Inventory-Manager-v0.1.0-win64.zip`**. That is the app. Ignore
+   `Source code (zip)` / `Source code (tar.gz)` — those are for developers.
+3. Right-click the downloaded zip → **Extract All** → extract it anywhere you like
+   (Desktop is fine). Do not run the exe from inside the zip.
+4. Start **Steam** and log in. **Close Team Fortress 2** if it is running.
+5. Open the extracted folder and double-click **`TF2 Sorter.exe`**.
+6. Windows may show "Windows protected your PC" because the app is unsigned. Click
+   **More info → Run anyway**.
+7. The first launch downloads the item list from the internet once (a few seconds) and
+   saves it in a `cache` folder next to the exe. After that it works offline.
+
+You should see your own backpack. Nothing is changed until you press **Apply**, and every
+Apply makes a backup first.
+
+### Which file do I want?
+
+| File on the Releases page | Who it is for |
+|---|---|
+| `TF2-Inventory-Manager-v0.1.0-win64.zip` | **Everyone.** The app, ready to run. |
+| `Source code (zip)` / `Source code (tar.gz)` | Developers who want to build it themselves. |
+
+### If something looks wrong
+
+| Symptom | Fix |
+|---|---|
+| "steam_api64.dll not found" / no item icons | The app searches every drive for TF2. If yours is somewhere unusual, set `STEAM_API_DLL` to the full path of `...\Team Fortress 2\bin\x64\steam_api64.dll` |
+| Nothing loads, no items | Steam must be running and logged in, and TF2 must be closed |
+| "Windows protected your PC" | More info → Run anyway (the exe is not code-signed) |
+| Icons stay empty on first run | Give it a moment, the first launch decodes them from your game's VPKs |
+
+
 ## What it does
 
 - **Two inventories.** `CURRENT` is what Steam reports; `PLANNED` is your draft. Nothing is sent to
