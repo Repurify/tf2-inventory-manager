@@ -149,6 +149,17 @@ impl Editor {
 
     /// Shift-click: select every item between the anchor and `id` by slot order.
     pub fn extend_to(&mut self, id: u64) {
+        self.extend_to_visible(id, None);
+    }
+
+    /// Shift-click range selection. `visible` is the set the filter is showing: items hidden
+    /// between the anchor and the click must not be swept up, or they get moved while never
+    /// looking selected.
+    pub fn extend_to_visible(
+        &mut self,
+        id: u64,
+        visible: Option<&std::collections::HashSet<u64>>,
+    ) {
         let Some(anchor) = self.anchor else {
             self.select_only(id);
             return;
@@ -174,6 +185,7 @@ impl Editor {
             .chain(self.current.iter())
             .filter(|(slot, _)| **slot >= lo && **slot <= hi)
             .map(|(_, item)| *item)
+            .filter(|item| visible.map(|v| v.contains(item)).unwrap_or(true))
             .collect();
         for item in in_range {
             self.selection.insert(item);
@@ -1455,6 +1467,32 @@ mod tests {
         assert_eq!(e.layout.get(&5), Some(&7), "{:?}", e.layout);
         assert_eq!(e.layout.get(&6), Some(&260), "packed next to it: {:?}", e.layout);
         assert_eq!(e.layout.len(), 2, "nothing else was moved: {:?}", e.layout);
+    }
+
+    /// The reported bug: with a filter on, an item is shown, then shift-clicked further down -
+    /// the hidden items in between were selected and moved without ever looking selected.
+    #[test]
+    fn a_shift_range_skips_items_the_filter_hides() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.select_only(1);
+        // pretend the filter is showing only the odd slots
+        let visible: std::collections::HashSet<u64> = (1..=10u64).filter(|i| i % 2 == 1).collect();
+        e.extend_to_visible(7, Some(&visible));
+        let mut got: Vec<u64> = e.selection.iter().copied().collect();
+        got.sort();
+        assert_eq!(got, vec![1, 3, 5, 7], "only the visible ones in the range");
+        assert!(!e.selection.contains(&2) && !e.selection.contains(&6));
+    }
+
+    /// Without a filter the range still takes everything between the two clicks.
+    #[test]
+    fn a_shift_range_without_a_filter_takes_the_whole_span() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.select_only(1);
+        e.extend_to(5);
+        let mut got: Vec<u64> = e.selection.iter().copied().collect();
+        got.sort();
+        assert_eq!(got, vec![1, 2, 3, 4, 5]);
     }
 
 }

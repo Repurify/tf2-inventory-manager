@@ -2833,12 +2833,25 @@ impl App {
 
 
 
+        // A shift range must follow what the filter shows, not what sits between the two
+        // clicks in the real bag. Collect that set before borrowing the editor mutably.
+        let visible_ids: Option<std::collections::HashSet<u64>> = if self.filters.is_active() {
+            self.editor.as_ref().map(|e| {
+                e.items
+                    .values()
+                    .filter(|i| self.filters.matches(i))
+                    .map(|i| i.id)
+                    .collect()
+            })
+        } else {
+            None
+        };
         if let Some((pos, item_id, shift, toggle, _alt)) = clicked {
             if let Some(e) = &mut self.editor {
                 match item_id {
                     Some(id) => {
                         if shift {
-                            e.extend_to(id);
+                            e.extend_to_visible(id, visible_ids.as_ref());
                         } else if toggle {
                             e.toggle(id);
                         } else if e.selection.len() == 1 && e.selection.contains(&id) {
