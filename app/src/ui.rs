@@ -640,6 +640,15 @@ impl App {
         Self::icon_key(&self.store, it).and_then(|(k, _)| self.textures.get(&k))
     }
 
+    /// The key typed into settings wins, then the environment / key file.
+    fn api_key(&self) -> Option<String> {
+        let typed = self.settings.web_api_key.trim();
+        if !typed.is_empty() {
+            return Some(typed.to_string());
+        }
+        steam_api_key()
+    }
+
     fn want_icons(&mut self, wanted: Vec<(u64, crate::icons::IconSource)>) {
         for (key, source) in wanted {
             if self.textures.contains_key(&key) || !self.requested.claim(key) {
@@ -954,7 +963,7 @@ fn paint_cell(
         // Custom decal (Conscientious Objector / Flair!): TF2 draws it in the top-right
         // corner of the slot, so a painted objector is recognisable at a glance.
         if let Some(d) = decal {
-            let side = (rect.width() * 0.42).clamp(12.0, 64.0);
+            let side = (rect.width() * 0.55).clamp(16.0, 96.0);
             let pad = (rect.width() * 0.035).max(1.0);
             let br = egui::Rect::from_min_size(
                 egui::pos2(rect.right() - side - pad, rect.top() + pad),
@@ -1680,7 +1689,7 @@ impl eframe::App for App {
                     dkey(decal),
                     crate::icons::IconSource::Ugc {
                         ids: decal_ids(it),
-                        api_key: steam_api_key(),
+                        api_key: self.api_key(),
                     },
                 ));
             }
@@ -2043,6 +2052,7 @@ impl App {
     fn settings_window(&mut self, ctx: &egui::Context, was_open: bool) {
         let mut open = self.show_settings;
         let before = self.settings.layout;
+        let before_key = self.settings.web_api_key.clone();
         let mut rect = None;
         let inner = egui::Window::new("SETTINGS")
             .open(&mut open)
@@ -2094,10 +2104,32 @@ impl App {
                     crate::settings::MoveOverflow::Revert,
                     "REFUSE THE MOVE - LEAVE EVERYTHING WHERE IT WAS",
                 );
+                ui.add_space(10.0);
+                paint_text(
+                    ui,
+                    "STEAM WEB API KEY (OPTIONAL)",
+                    10.0,
+                    egui::Color32::from_rgb(170, 161, 137),
+                    320.0,
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.web_api_key)
+                        .hint_text("needed to show custom decal images")
+                        .desired_width(320.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                paint_text(
+                    ui,
+                    "FREE AT STEAMCOMMUNITY.COM/DEV/APIKEY - SAVED, SO YOU ONLY PASTE IT ONCE. USED FOR ANY ITEM WITH A CUSTOM DECAL",
+                    9.0,
+                    egui::Color32::from_rgb(140, 133, 116),
+                    320.0,
+                );
                 ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new(
-                        "THE CHOICE IS REMEMBERED BETWEEN RUNS.",
+                        "EVERYTHING HERE IS REMEMBERED BETWEEN RUNS.",
                     )
                     .size(9.5)
                     .weak(),
@@ -2122,7 +2154,7 @@ impl App {
             }
         }
         self.show_settings = open;
-        if self.settings.layout != before {
+        if self.settings.layout != before || self.settings.web_api_key != before_key {
             if let Err(err) = crate::settings::save(&crate::settings::path(), &self.settings) {
                 eprintln!("[settings] save failed: {err}");
             }

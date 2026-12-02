@@ -32,6 +32,9 @@ pub struct Settings {
     pub layout: LayoutMode,
     #[serde(default = "default_overflow")]
     pub overflow: MoveOverflow,
+    /// Steam Web API key, used only to resolve custom decal (objector) images. Optional.
+    #[serde(default)]
+    pub web_api_key: String,
 }
 
 fn default_overflow() -> MoveOverflow {
@@ -43,6 +46,7 @@ impl Default for Settings {
         Self {
             layout: LayoutMode::Tabs,
             overflow: MoveOverflow::StayOnPage,
+            web_api_key: String::new(),
         }
     }
 }
@@ -89,12 +93,14 @@ mod tests {
             &Settings {
                 layout: LayoutMode::SideBySide,
                 overflow: MoveOverflow::Revert,
+                web_api_key: "ABC123".into(),
             },
         )
         .unwrap();
         let back = load(&path);
         assert_eq!(back.layout, LayoutMode::SideBySide);
         assert_eq!(back.overflow, MoveOverflow::Revert);
+        assert_eq!(back.web_api_key, "ABC123");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
