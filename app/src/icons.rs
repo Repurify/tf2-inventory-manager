@@ -71,7 +71,13 @@ impl IconStore {
         if let Some(img) = read_cache(&cache) {
             return Some(img);
         }
-        let url = crate::community::icon_url_to_cdn(icon_url, 128);
+        // `icon_url` is either a community hash or a ready-made URL (the war paint renders).
+        // Running a full URL through the hash->CDN converter produced a mangled address.
+        let url = if icon_url.starts_with("http") {
+            icon_url.to_string()
+        } else {
+            crate::community::icon_url_to_cdn(icon_url, 128)
+        };
         let mut resp = ureq::get(&url)
             .header(
                 "User-Agent",
@@ -168,6 +174,17 @@ pub struct IconRequest {
 pub enum IconSource {
     Vpk(String),
     Url(String),
+}
+
+
+/// War paint artwork, keyed by the paint item's defindex.
+///
+/// Valve ships no backpack texture for war paints - the in-game icon is the paintkit_tool
+/// model - and their own inventory serves a pre-rendered image from the economy CDN, keyed
+/// by a hash we cannot derive. itempedia.tf publishes the same renders under a predictable
+/// path, so a war paint can show its actual pattern instead of an empty cell.
+pub fn warpaint_url(defindex: u32) -> String {
+    format!("https://itempedia.tf/assets/warpaint/{defindex}.png")
 }
 
 /// Worker: decodes icons off the UI thread and streams the pixels back.

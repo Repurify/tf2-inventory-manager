@@ -511,7 +511,9 @@ fn demo_plan() -> Result<pipeline::Plan> {
     let mut defs: Vec<&schema::ItemDef> = schema
         .items
         .values()
-        .filter(|d| !d.image_inventory.is_empty())
+        // war paints have no image_inventory (their icon is a model), but they belong in a
+        // realistic demo bag
+        .filter(|d| !d.image_inventory.is_empty() || d.paintkit.is_some())
         .collect();
     defs.sort_by_key(|d| d.defindex);
 

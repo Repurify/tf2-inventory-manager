@@ -496,6 +496,12 @@ impl App {
                 crate::icons::url_key(&it.icon_url),
                 crate::icons::IconSource::Url(it.icon_url.clone()),
             ))
+        } else if it.name.to_uppercase().ends_with("WAR PAINT") {
+            // war paints have no VPK texture at all; fetch the real pattern render
+            Some((
+                it.defindex as u64,
+                crate::icons::IconSource::Url(crate::icons::warpaint_url(it.defindex)),
+            ))
         } else if !it.icon.is_empty() {
             // no CDN entry either — try the VPK anyway
             Some((it.defindex as u64, crate::icons::IconSource::Vpk(it.icon.clone())))
@@ -1048,6 +1054,9 @@ fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collect
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        // the settings popup closes on a click outside, but the click that opens it must not
+        // count - so remember the state from before this frame handled any input
+        let settings_was_open = self.show_settings;
         // remember the plan a couple of seconds after the last edit, so closing the window
         // (or a crash) never costs a whole rearrangement
         if let Some(e) = &self.editor {
@@ -1383,19 +1392,23 @@ impl eframe::App for App {
                     if gear_button(ui, self.show_settings).clicked() {
                         self.show_settings = !self.show_settings;
                     }
-                    ui.add_space(6.0);
-                    if tab_button(ui, "CURRENT", self.tab == Tab::Current) {
-                        self.tab = Tab::Current;
+                    // the CURRENT / PLANNED tabs are meaningless side by side - both bags are
+                    // on screen - so they only exist in tabs mode
+                    if self.settings.layout == crate::settings::LayoutMode::Tabs {
+                        ui.add_space(6.0);
+                        if tab_button(ui, "CURRENT", self.tab == Tab::Current) {
+                            self.tab = Tab::Current;
+                        }
+                        if tab_button(ui, "PLANNED", self.tab == Tab::Planned) {
+                            self.tab = Tab::Planned;
+                        }
+                        ui.add_space(10.0);
+                        let hint = match self.tab {
+                            Tab::Current => "LIVE FROM STEAM - READ ONLY",
+                            Tab::Planned => "EDITABLE - NOTHING SENT UNTIL APPLY",
+                        };
+                        ui.label(egui::RichText::new(hint).size(10.0).weak());
                     }
-                    if tab_button(ui, "PLANNED", self.tab == Tab::Planned) {
-                        self.tab = Tab::Planned;
-                    }
-                    ui.add_space(10.0);
-                    let hint = match self.tab {
-                        Tab::Current => "LIVE FROM STEAM - READ ONLY",
-                        Tab::Planned => "EDITABLE - NOTHING SENT UNTIL APPLY",
-                    };
-                    ui.label(egui::RichText::new(hint).size(10.0).weak());
                 });
                 ui.add_space(6.0);
                 match self.settings.layout {
@@ -1435,7 +1448,7 @@ impl eframe::App for App {
             });
 
         if self.show_settings {
-            self.settings_window(ctx);
+            self.settings_window(ctx, settings_was_open);
         }
     }
 }
@@ -1537,10 +1550,11 @@ fn labelled_check(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Res
 }
 
 impl App {
-    fn settings_window(&mut self, ctx: &egui::Context) {
+    fn settings_window(&mut self, ctx: &egui::Context, was_open: bool) {
         let mut open = self.show_settings;
         let before = self.settings.layout;
-        egui::Window::new("SETTINGS")
+        let mut rect = None;
+        let inner = egui::Window::new("SETTINGS")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -1571,6 +1585,24 @@ impl App {
                     .weak(),
                 );
             });
+        if let Some(resp) = &inner {
+            rect = Some(resp.response.rect);
+        }
+        // click anywhere outside the popup and it goes away. `was_open` keeps the click on
+        // the cog - which happens on the frame the window first appears - from closing it
+        // again immediately.
+        if let (true, Some(rect)) = (was_open, rect) {
+            let clicked_outside = ctx.input(|i| {
+                i.pointer.any_click()
+                    && i.pointer
+                        .interact_pos()
+                        .map(|p| !rect.contains(p))
+                        .unwrap_or(false)
+            });
+            if clicked_outside {
+                open = false;
+            }
+        }
         self.show_settings = open;
         if self.settings.layout != before {
             if let Err(err) = crate::settings::save(&crate::settings::path(), &self.settings) {

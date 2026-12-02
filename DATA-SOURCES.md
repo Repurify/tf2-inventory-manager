@@ -106,3 +106,19 @@ War paints still have **no backpack icon**: the tool defs carry no `image_invent
 the swatch is rendered by the game from `scripts/items/paintkits_master.txt`, whose keys
 are internal kit names ("concealedkiller_pistol_redrockroscoe") with no public link to the
 numeric ids. Nothing is invented here - the cells fall back to the empty-slot look.
+
+## Icon sources beyond the VPK (`itempedia.tf`)
+
+War paints, unusual effects and a few oddities have **no backpack texture in the game**:
+a war paint's in-game icon is the `paintkit_tool` model, and Valve's own economy images are
+pre-rendered behind an unguessable hash. `itempedia.tf` publishes the same renders under a
+predictable path, and its MIT-licensed userscript (juliarose/steam-trade-offer-enhancer) is
+what pointed at it:
+
+- `https://itempedia.tf/assets/warpaint/<defindex>.png` - the actual war paint pattern
+  (verified: 16391 = Smissmas Sweater, 16390 = Dragon Slayer, both 512x512)
+- `https://itempedia.tf/assets/particles/<effect_id>_94x94.png` - unusual particle effects
+- `https://itempedia.tf/assets/items/item_<defindex>.png` - generic item renders
+
+Images are downloaded on demand into `cache/icons/` (never committed to the repo) and are
+Valve-derived artwork served by a third party - attribution, not redistribution.
