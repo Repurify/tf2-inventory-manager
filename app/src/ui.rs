@@ -547,7 +547,7 @@ impl App {
             diag_frames: 0,
             last_plan_save: std::time::Instant::now(),
             settings: crate::settings::load(&crate::settings::path()),
-            show_settings: false,
+            show_settings: std::env::var("TF2SORTER_SETTINGS").is_ok(),
         }
     }
 
@@ -1227,6 +1227,10 @@ fn install_theme(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+    // One zoom, set before the first frame. Changing the zoom later rebuilds the font
+    // atlas mid-run, and glyphs cached against the old atlas come out as hatched boxes -
+    // that is what broke the W in the settings popup.
+    ctx.set_zoom_factor(1.15);
 
     ctx.set_theme(egui::ThemePreference::Dark);
 
@@ -1272,20 +1276,6 @@ fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collect
 
 impl App {
 
-    /// egui rasterises glyphs at the current pixels_per_point, and ab_glyph's scanline fill
-    /// leaves 1px seams inside letters when that scale is a messy fraction - the hatched
-    /// E/A/M some machines show. Pull the zoom so the total sits on a quarter step
-    /// (1.25 * 1.2 = 1.5). The monitor's scale is not known on the first frame, so this
-    /// runs until it settles.
-    fn snap_glyph_scale(&self, ctx: &egui::Context) {
-        let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
-        let target = ((native * 1.15) * 4.0).round() / 4.0;
-        let want = (target / native).max(0.5);
-        if (ctx.zoom_factor() - want).abs() > 0.001 {
-            ctx.set_zoom_factor(want);
-        }
-    }
-
     /// Write the numbers that decide how glyphs are rasterised, once per run, so a machine
     /// with odd text can send a file instead of screenshots.
     fn write_diag_once(&mut self, ctx: &egui::Context) {
@@ -1324,7 +1314,6 @@ impl eframe::App for App {
         ctx.tessellation_options_mut(|o| {
             o.feathering = !self.settings.sharp_text;
         });
-        self.snap_glyph_scale(ctx);
         self.write_diag_once(ctx);
         self.poll(ctx);
         // the settings popup closes on a click outside, but the click that opens it must not
@@ -2988,4 +2977,182 @@ mod icon_pick_tests {
     fn no_icon_and_no_url_is_none() {
         assert!(pick_icon(&item("Craft Bar Level 1", "", ""), false).is_none());
     }
+    /// Every character of a drawn label must have a real glyph in the atlas. A missing one
+    /// comes out as the hatched replacement box - the "broken W" that keeps coming back.
+    fn check_labels(ctx: &eframe::egui::Context, size: f32, ppp: f32) {
+        use eframe::egui;
+        let samples = [
+            "WRAP ONTO THE NEXT PAGE",
+            "REFUSE THE MOVE - LEAVE EVERYTHING WHERE IT WAS",
+            "SLIDE THE BLOCK LEFT - IT STAYS ON THE PAGE",
+            "TEXT RENDERING",
+            "CURRENT - LIVE FROM STEAM, READ ONLY",
+        ];
+        for text in samples {
+            let job = egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(size),
+                    color: egui::Color32::WHITE,
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            for row in &galley.rows {
+                for g in &row.glyphs {
+                    if g.chr.is_whitespace() {
+                        continue;
+                    }
+                    assert!(
+                        g.uv_rect.size.x > 0.0 && g.uv_rect.size.y > 0.0,
+                        "{:?} at {size}px ppp {ppp} in {:?} has no glyph",
+                        g.chr,
+                        text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_label_glyph_is_in_the_atlas() {
+        use eframe::egui;
+        use super::install_theme;
+        let ctx = egui::Context::default();
+        install_theme(&ctx);
+        // fonts only exist once a frame has run; check the scale the app really uses
+        for ppp in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            ctx.set_pixels_per_point(ppp);
+            let _ = ctx.run(Default::default(), |_| {});
+            for size in [11.0f32, 12.0, 13.0, 15.0] {
+                check_labels(&ctx, size, ppp);
+            }
+        }
+        return;
+        let samples = [
+            "WRAP ONTO THE NEXT PAGE",
+            "REFUSE THE MOVE - LEAVE EVERYTHING WHERE IT WAS",
+            "SLIDE THE BLOCK LEFT - IT STAYS ON THE PAGE",
+            "TEXT RENDERING",
+            "CURRENT - LIVE FROM STEAM, READ ONLY",
+        ];
+        for text in samples {
+            let job = egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(11.0),
+                    color: egui::Color32::WHITE,
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            for row in &galley.rows {
+                for g in &row.glyphs {
+                    if g.chr.is_whitespace() {
+                        continue; // spaces have no texture
+                    }
+                    assert!(
+                        g.uv_rect.size.x > 0.0 && g.uv_rect.size.y > 0.0,
+                        "{:?} in {:?} has no glyph in the atlas",
+                        g.chr,
+                        text
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn probe_w_vs_missing() {
+        use eframe::egui;
+        use super::install_theme;
+        let ctx = egui::Context::default();
+        install_theme(&ctx);
+        ctx.set_pixels_per_point(1.5);
+        let _ = ctx.run(Default::default(), |_| {});
+        for text in ["W\u{2603}", "\u{2603}", "WRAP", "W"] {
+            let job = egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(11.0),
+                    color: egui::Color32::WHITE,
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            let mut out = String::new();
+            for row in &galley.rows {
+                for g in &row.glyphs {
+                    out.push_str(&format!(
+                        "{:?}={:.1}x{:.1} adv{:.1}  ",
+                        g.chr, g.uv_rect.size.x, g.uv_rect.size.y, g.advance_width
+                    ));
+                }
+            }
+            println!("{text:?}: {out}");
+        }
+    }
+
+    /// The real W is wider than it is tall; the hatched replacement box is taller than it
+    /// is wide. That difference is enough to catch the broken W at whatever size it breaks.
+    #[test]
+    fn the_w_is_not_the_replacement_box() {
+        use eframe::egui;
+        use super::install_theme;
+        let ctx = egui::Context::default();
+        install_theme(&ctx);
+        ctx.set_pixels_per_point(1.5);
+        let _ = ctx.run(Default::default(), |_| {});
+        let mut bad = Vec::new();
+        for size in [9.0f32, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 18.0, 24.0] {
+            let job = egui::text::LayoutJob::single_section(
+                "W".to_owned(),
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(size),
+                    color: egui::Color32::WHITE,
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            let g = &galley.rows[0].glyphs[0];
+            let (w, h) = (g.uv_rect.size.x, g.uv_rect.size.y);
+            if w <= h {
+                bad.push(format!("{size}px -> {w:.1}x{h:.1} (looks like the box)"));
+            }
+        }
+        assert!(bad.is_empty(), "broken W at: {bad:?}");
+    }
+
+    /// Same call the radio labels make: painter.layout with a wrap width.
+    #[test]
+    fn painter_layout_w_keeps_its_glyph() {
+        use eframe::egui;
+        use super::install_theme;
+        let ctx = egui::Context::default();
+        install_theme(&ctx);
+        let mut out = Vec::new();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let galley = ui.painter().layout(
+                    "WRAP ONTO THE NEXT PAGE".to_owned(),
+                    egui::FontId::proportional(11.0),
+                    egui::Color32::WHITE,
+                    320.0,
+                );
+                for row in &galley.rows {
+                    for g in &row.glyphs {
+                        out.push((g.chr, g.uv_rect.size.x, g.uv_rect.size.y));
+                    }
+                }
+            });
+        });
+        let w = out.iter().find(|(c, _, _)| *c == 'W').expect("no W");
+        assert!(
+            w.1 > w.2,
+            "the W came out {:.1}x{:.1} - that is the replacement box",
+            w.1,
+            w.2
+        );
+    }
+
 }
