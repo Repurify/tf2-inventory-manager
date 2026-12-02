@@ -20,6 +20,8 @@ pub struct ItemView {
     pub id: u64,
     pub defindex: u32,
     pub name: String,
+    /// the base item name ("The Iron Bomber"), kept when a skin replaces `name`
+    pub weapon: String,
     pub quality: u32,
     pub slot: String,
     pub class: String,
@@ -328,9 +330,10 @@ pub fn build(session: &mut Session) -> Result<Plan> {
                 .or_else(|| paintkit.and_then(|pk| schema.paint_grade_for_paintkit(pk)))
                 .map(|g| g.to_string());
             let skin = paintkit.and_then(crate::schema::paintkit_name);
+            // The cell shows the paint, like the backpack does; the weapon type is in the
+            // tooltip and stays searchable through `weapon`.
             let name = match skin {
-                // the game names a decorated weapon after its skin
-                Some(kit) => format!("{kit} {}", c.name),
+                Some(kit) => kit.to_string(),
                 None => c.name.clone(),
             };
             // Decorated weapons: scrap.tf publishes a render of the actual painted weapon,
@@ -375,6 +378,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             id: c.item.id,
             defindex: c.item.def_index,
             name,
+            weapon: c.name.clone(),
             quality: c.quality,
             slot: c.slot.clone(),
             class: if c.classes.is_empty() {

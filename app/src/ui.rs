@@ -280,6 +280,10 @@ impl QualityFilter {
         self.id.map_or(true, |want| q == want)
     }
 
+    fn is_any(self) -> bool {
+        self.id.is_none()
+    }
+
     /// Filter rows for the dropdown: "any" first, then every quality the bag contains.
     pub fn options(present: &[u32]) -> Vec<QualityFilter> {
         let mut out = vec![QualityFilter::any()];
@@ -339,6 +343,39 @@ struct Filters {
     rarity: bool,
 }
 
+impl Filters {
+    /// True when the CURRENT bag is being searched/filtered, which switches it to the
+    /// gathered "all matches on page 1" view.
+    /// Everything that changes what the CURRENT bag shows. A change means "go back to
+    /// page 1", the way a creative inventory jumps to the first page of results.
+    fn signature(&self) -> String {
+        format!(
+            "{}|{:?}|{}|{}|{}|{}|{}|{}|{}",
+            self.text.trim().to_lowercase(),
+            self.quality.id,
+            self.kind,
+            self.class,
+            self.craftable_only,
+            self.tradable_only,
+            self.halloween_only,
+            self.hide_dupes,
+            self.missing_only
+        )
+    }
+
+    fn is_active(&self) -> bool {
+        !self.text.trim().is_empty()
+            || !self.quality.is_any()
+            || self.kind != 0
+            || self.class != 0
+            || self.craftable_only
+            || self.tradable_only
+            || self.halloween_only
+            || self.hide_dupes
+            || self.missing_only
+    }
+}
+
 impl Default for Filters {
     fn default() -> Self {
         Filters {
@@ -369,7 +406,10 @@ impl Filters {
         }
 
         let text = self.text.to_lowercase();
-        if !text.is_empty() && !i.name.to_lowercase().contains(&text) {
+        if !text.is_empty()
+            && !i.name.to_lowercase().contains(&text)
+            && !i.weapon.to_lowercase().contains(&text)
+        {
             return false;
         }
         if !self.quality.test(i.quality) {
@@ -419,6 +459,8 @@ struct App {
     tab: Tab,
     page_live: u32,
     page_plan: u32,
+    /// last filter signature seen, so a filter change can jump CURRENT back to page 1
+    filter_sig: String,
     log: String,
     error: Option<String>,
     confirming: bool,
@@ -458,6 +500,7 @@ impl App {
             tab: Tab::Planned,
             page_live: 1,
             page_plan: 1,
+            filter_sig: String::new(),
             log: "CONNECTING TO THE GC...".into(),
             error: None,
             confirming: false,
@@ -709,15 +752,27 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
             .unwrap_or_else(|| quality_label(it.quality).to_uppercase()),
         None => quality_label(it.quality).to_uppercase(),
     };
-    ui.label(
-        egui::RichText::new(format!(
+    // A skin replaces the item name in the cell, so the weapon type belongs here.
+    let kind_line = if !it.weapon.is_empty() && it.weapon != it.name {
+        format!(
+            "{quality} - {} - {} - {} - SLOT {}",
+            it.weapon.to_uppercase(),
+            it.class.to_uppercase(),
+            it.slot.to_uppercase(),
+            slot
+        )
+    } else {
+        format!(
             "{quality} - {} - {} - SLOT {}",
             it.class.to_uppercase(),
             it.slot.to_uppercase(),
             slot
-        ))
-        .size(9.0)
-        .color(egui::Color32::from_rgb(170, 161, 137)),
+        )
+    };
+    ui.label(
+        egui::RichText::new(kind_line)
+            .size(9.0)
+            .color(egui::Color32::from_rgb(170, 161, 137)),
     );
     if !it.desc.is_empty() {
         ui.add_space(2.0);
@@ -1126,6 +1181,14 @@ impl eframe::App for App {
         self.poll(ctx);
         // the settings popup closes on a click outside, but the click that opens it must not
         // count - so remember the state from before this frame handled any input
+        // A new search or quality pick always lands on page 1 of the gathered results.
+        let sig = self.filters.signature();
+        if sig != self.filter_sig {
+            self.filter_sig = sig;
+            if self.filters.is_active() {
+                self.page_live = 1;
+            }
+        }
         let settings_was_open = self.show_settings;
         if let Some(e) = &mut self.editor {
             e.overflow = self.settings.overflow;
@@ -1411,51 +1474,46 @@ impl eframe::App for App {
                     let dirty = self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
                     let changes = self.editor.as_ref().map(|e| e.change_count()).unwrap_or(0);
 
-                    // undo / redo arrows, right-aligned, TF2 style
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can_redo = self.editor.as_ref().map(|e| e.can_redo()).unwrap_or(false);
-                        let can_undo = self.editor.as_ref().map(|e| e.can_undo()).unwrap_or(false);
-                        if arrow_button(ui, true, can_redo, "REDO - CTRL+Y (OR CTRL+R)").clicked() {
-                            if let Some(e) = &mut self.editor {
-                                if e.redo() {
-                                    self.message = "REDO".into();
-                                }
-                            }
-                        }
-                        if arrow_button(ui, false, can_undo, "UNDO - CTRL+Z").clicked() {
-                            if let Some(e) = &mut self.editor {
-                                if e.undo() {
-                                    self.message = "UNDO".into();
-                                }
-                            }
-                        }
-                        ui.add_space(4.0);
-                    });
                     let missing = self.editor.as_ref().map(|e| e.unplaced().len()).unwrap_or(0);
-                    if missing > 0 && !self.applying {
-                        // refuse to apply a plan that does not account for every item
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{missing} ITEM(S) NOT IN THE PLAN - DRAG THEM IN, OR UNTICK EMPTY"
-                            ))
-                            .size(11.0)
-                            .color(egui::Color32::from_rgb(255, 205, 90)),
-                        );
-                    } else if !dirty && !self.applying {
-                        ui.label(egui::RichText::new("PLANNED INVENTORY MATCHES THE LIVE BACKPACK").size(11.0).weak());
-                    } else if self.applying {
+                    // Status first, then the button: the button stays visible even when the
+                    // plan is incomplete, it is just disabled with the reason on hover.
+                    if self.applying {
                         ui.label(
                             egui::RichText::new("APPLYING... STEAM IS MOVING THE ITEMS")
                                 .size(11.0)
                                 .color(egui::Color32::from_rgb(207, 106, 50)),
                         );
                         ui.spinner();
-                    } else if !self.confirming {
+                    } else if missing > 0 {
+                        ui.label(
+                            egui::RichText::new(format!("{missing} ITEM(S) NOT IN THE PLAN"))
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(255, 205, 90)),
+                        );
+                    } else if !dirty {
+                        ui.label(egui::RichText::new("PLANNED INVENTORY MATCHES THE LIVE BACKPACK").size(11.0).weak());
+                    }
+
+                    if !self.applying && !self.confirming {
+                        let can_apply = dirty && missing == 0;
                         let b = egui::Button::new(
-                            egui::RichText::new(format!("Apply {changes} changes")).strong(),
+                            egui::RichText::new(format!("APPLY {changes} CHANGES")).strong(),
                         )
                         .min_size(egui::vec2(170.0, 26.0));
-                        if ui.add(b).clicked() {
+                        let resp = ui.add_enabled(can_apply, b).on_disabled_hover_ui(|ui| {
+                            paint_text(
+                                ui,
+                                if missing > 0 {
+                                    "DRAG EVERY ITEM INTO THE PLAN FIRST, OR UNTICK EMPTY - APPLY WOULD HAVE NOWHERE TO PUT THE REST"
+                                } else {
+                                    "NOTHING TO APPLY: THE PLAN MATCHES THE LIVE BACKPACK"
+                                },
+                                11.0,
+                                egui::Color32::from_rgb(235, 226, 202),
+                                320.0,
+                            );
+                        });
+                        if resp.clicked() {
                             self.confirming = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -1464,7 +1522,7 @@ impl eframe::App for App {
                                 self.message = "reverted to live backpack".into();
                             }
                         }
-                    } else {
+                    } else if !self.applying {
                         ui.label(
                             egui::RichText::new(format!(
                                 "Apply {changes} position changes? A backup is written first."
@@ -1491,7 +1549,26 @@ impl eframe::App for App {
                         }
                     }
 
+                    // everything right-aligned lives in ONE container at the end, or it
+                    // swallows the space the APPLY button needs
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_redo = self.editor.as_ref().map(|e| e.can_redo()).unwrap_or(false);
+                        let can_undo = self.editor.as_ref().map(|e| e.can_undo()).unwrap_or(false);
+                        if arrow_button(ui, true, can_redo, "REDO - CTRL+Y (OR CTRL+R)").clicked() {
+                            if let Some(e) = &mut self.editor {
+                                if e.redo() {
+                                    self.message = "REDO".into();
+                                }
+                            }
+                        }
+                        if arrow_button(ui, false, can_undo, "UNDO - CTRL+Z").clicked() {
+                            if let Some(e) = &mut self.editor {
+                                if e.undo() {
+                                    self.message = "UNDO".into();
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
                         ui.label(egui::RichText::new(&self.log).size(10.0).weak());
                     });
                 });
@@ -1932,8 +2009,36 @@ impl App {
 impl App {
     /// Draw the active backpack: 10x5 grid, centred, plus the page strip.
     fn backpack(&mut self, ui: &mut egui::Ui, plan: &Plan, editable: bool, width: Option<f32>) {
+        // Searching the CURRENT bag gathers the matches from every page onto page 1, the way
+        // a creative inventory does, instead of leaving them scattered where they live.
+        let filtering = !editable && self.filters.is_active();
+        let mut hits: Vec<u64> = Vec::new();
+        if filtering {
+            hits = plan
+                .items
+                .iter()
+                .filter(|i| self.filters.matches(i))
+                .map(|i| i.id)
+                .collect();
+            hits.sort_by_key(|id| {
+                plan.items
+                    .iter()
+                    .find(|i| i.id == *id)
+                    .map(|i| i.pos)
+                    .unwrap_or(u32::MAX)
+            });
+        }
+        // The strip always shows the real bag's pages; a page with no matches just dims,
+        // the way TF2 greys out an empty page.
         let pages = (plan.slots / PER_PAGE).max(plan.pages).max(1);
-        let page = if editable { self.page_plan } else { self.page_live };
+        let page = if editable {
+            self.page_plan
+        } else if filtering {
+            self.page_live = self.page_live.clamp(1, pages);
+            self.page_live
+        } else {
+            self.page_live
+        };
 
         // an explicit width wins: in side-by-side the panel rect is pinned, but
         // ui.max_rect() can still report the parent's width and blow the cells up
@@ -1994,6 +2099,9 @@ impl App {
 
                     let item_id = if editable {
                         self.editor.as_ref().and_then(|e| e.layout.get(&pos).copied())
+                    } else if filtering {
+                        let idx = (pos.saturating_sub(1)) as usize;
+                        hits.get(idx).copied()
                     } else {
                         plan.items.iter().find(|i| i.pos == pos).map(|i| i.id)
                     };
@@ -2008,7 +2116,15 @@ impl App {
                         && item_id
                             .map(|id| !self.filters.unplaced_items.contains(&id))
                             .unwrap_or(false);
-                    let item = if hidden_by_dupe_filter || hidden_by_missing_filter {
+                    // Filters remove items from CURRENT entirely (Minecraft-style), rather
+                    // than greying them out. The planned side ignores filters.
+                    let hidden_by_filter = !editable
+                        && item_id
+                            .and_then(|id| plan.items.iter().find(|i| i.id == id))
+                            .map(|i| !self.filters.matches(i))
+                            .unwrap_or(false);
+                    let item = if hidden_by_dupe_filter || hidden_by_missing_filter || hidden_by_filter
+                    {
                         None
                     } else {
                         item_id.and_then(|id| plan.items.iter().find(|i| i.id == id))
@@ -2024,12 +2140,11 @@ impl App {
                             .unwrap_or(false);
                     let missing = !editable
                         && item_id.map(|id| unplaced.contains(&id)).unwrap_or(false);
-                    // on the CURRENT side of an empty plan, items already placed are dimmed
-                    let dim = if editable {
-                        item.map(|i| !self.filters.matches(i)).unwrap_or(false)
-                    } else {
-                        empty_mode && item_id.is_some() && !missing
-                    };
+                    // The filter belongs to the CURRENT bag: anything it excludes goes
+                    // grey there. The planned side shows what you put in it and must never
+                    // be dimmed by a filter. In empty-plan mode, CURRENT also dims the items
+                    // already dragged into the plan.
+                    let dim = !editable && empty_mode && item_id.is_some() && !missing;
                     let tex = item.and_then(|i| self.tex(i));
 
                     paint_cell(
@@ -2170,6 +2285,17 @@ impl App {
                     .collect(),
                 None => vec![0; pages as usize],
             }
+        } else if filtering {
+            (1..=pages)
+                .map(|p| {
+                    let lo = (p as usize - 1) * PER_PAGE as usize;
+                    if lo >= hits.len() {
+                        0
+                    } else {
+                        (hits.len().min(lo + PER_PAGE as usize) - lo) as u32
+                    }
+                })
+                .collect()
         } else {
             (1..=pages)
                 .map(|p| {
@@ -2186,6 +2312,8 @@ impl App {
         // called from the vertical layout so the rows stack; each row re-applies pad_x
         let hovering_page = if editable {
             pager(ui, &mut self.page_plan, pages, &occ, grid_w, pad_x)
+        } else if filtering {
+            pager(ui, &mut self.page_live, pages, &occ, grid_w, pad_x)
         } else {
             pager(ui, &mut self.page_live, pages, &occ, grid_w, pad_x)
         };
@@ -2436,6 +2564,7 @@ mod dupe_filter_tests {
             id,
             defindex,
             name: "Scattergun".into(),
+            weapon: String::new(),
             quality: 6, // Unique
             slot: "primary".into(),
             class: "scout".into(),
@@ -2502,6 +2631,7 @@ mod icon_pick_tests {
             id: 1,
             defindex: 16391,
             name: name.to_string(),
+            weapon: String::new(),
             quality: 6,
             slot: "".into(),
             class: "all-class".into(),

@@ -108,6 +108,7 @@ mod tests {
             id,
             defindex: 200,
             name: "Scattergun".into(),
+            weapon: String::new(),
             quality: 6,
             slot: "primary".into(),
             class: "scout".into(),

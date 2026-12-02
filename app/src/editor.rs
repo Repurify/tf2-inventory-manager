@@ -689,6 +689,7 @@ mod tests {
             id,
             defindex: def,
             name: format!("weapon{def}"),
+            weapon: String::new(),
             quality: rules::QUALITY_UNIQUE,
             slot: slot.to_string(),
             class: class.to_string(),

@@ -571,6 +571,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
             id: 7_000_000_000 + n as u64,
             defindex: d.defindex,
             name: schema.display(d),
+            weapon: String::new(),
             quality: QUAL_CYCLE[n as usize % QUAL_CYCLE.len()],
             slot: d.slot_label().to_string(),
             class: d.class_label(),
