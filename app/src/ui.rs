@@ -47,6 +47,40 @@ const PER_PAGE: u32 = COLS * ROWS;
 
 /// Border / name colour for an item: war paints follow their **grade**, everything else
 /// follows its quality. A Commando paint is Unique in the schema but must read purple.
+
+/// Where an item's picture comes from - split out from `icon_key` so the precedence is
+/// testable without a VPK index.
+pub enum IconPick {
+    Vpk(String),
+    Url(String),
+}
+
+/// Precedence: war paint pattern > VPK texture > community icon > VPK fallback.
+///
+/// War paints come first because their def has no `image_inventory` and the `icon_url`
+/// Valve supplies for them is the generic blank canvas, not the paint's own artwork.
+pub fn pick_icon(it: &crate::pipeline::ItemView, vpk_ok: bool) -> Option<(u64, IconPick)> {
+    if it.name.to_uppercase().ends_with("WAR PAINT") {
+        return Some((
+            it.defindex as u64,
+            IconPick::Url(crate::icons::warpaint_url(it.defindex)),
+        ));
+    }
+    if vpk_ok {
+        return Some((it.defindex as u64, IconPick::Vpk(it.icon.clone())));
+    }
+    if !it.icon_url.is_empty() {
+        return Some((
+            crate::icons::url_key(&it.icon_url),
+            IconPick::Url(it.icon_url.clone()),
+        ));
+    }
+    if !it.icon.is_empty() {
+        return Some((it.defindex as u64, IconPick::Vpk(it.icon.clone())));
+    }
+    None
+}
+
 fn item_color(it: &crate::pipeline::ItemView) -> egui::Color32 {
     if let Some(grade) = &it.grade {
         if let Some((r, g, b)) = crate::schema::grade_colour(grade) {
@@ -501,25 +535,14 @@ impl App {
     /// otherwise Steam's CDN.
     fn icon_key(store: &IconStore, it: &ItemView) -> Option<(u64, crate::icons::IconSource)> {
         let vpk_ok = !it.icon.is_empty() && store.has(&it.icon);
-        if vpk_ok {
-            Some((it.defindex as u64, crate::icons::IconSource::Vpk(it.icon.clone())))
-        } else if !it.icon_url.is_empty() {
-            Some((
-                crate::icons::url_key(&it.icon_url),
-                crate::icons::IconSource::Url(it.icon_url.clone()),
-            ))
-        } else if it.name.to_uppercase().ends_with("WAR PAINT") {
-            // war paints have no VPK texture at all; fetch the real pattern render
-            Some((
-                it.defindex as u64,
-                crate::icons::IconSource::Url(crate::icons::warpaint_url(it.defindex)),
-            ))
-        } else if !it.icon.is_empty() {
-            // no CDN entry either — try the VPK anyway
-            Some((it.defindex as u64, crate::icons::IconSource::Vpk(it.icon.clone())))
-        } else {
-            None
-        }
+        let pick = pick_icon(it, vpk_ok)?;
+        Some((
+            pick.0,
+            match pick.1 {
+                IconPick::Vpk(path) => crate::icons::IconSource::Vpk(path),
+                IconPick::Url(url) => crate::icons::IconSource::Url(url),
+            },
+        ))
     }
 
     fn tex(&self, it: &ItemView) -> Option<&egui::TextureHandle> {
@@ -2151,5 +2174,59 @@ mod dupe_filter_tests {
         strange.quality = 11;
         let items = vec![hat, strange];
         assert!(hidden_duplicate_weapons(&items).is_empty());
+    }
+}
+#[cfg(test)]
+mod icon_pick_tests {
+    use super::{pick_icon, IconPick};
+    use crate::pipeline::ItemView;
+    use crate::rules::Kind;
+
+    fn item(name: &str, icon: &str, icon_url: &str) -> ItemView {
+        ItemView {
+            pos: 1,
+            id: 1,
+            defindex: 16391,
+            name: name.to_string(),
+            quality: 6,
+            slot: "".into(),
+            class: "all-class".into(),
+            kind: Kind::Tool,
+            halloween: false,
+            craftable: true,
+            tradable: true,
+            icon: icon.to_string(),
+            icon_url: icon_url.to_string(),
+            desc: String::new(),
+            grade: Some("mythical".into()),
+        }
+    }
+
+    /// The bug: a war paint with a community icon_url showed Valve's blank canvas instead
+    /// of its pattern, because the community branch came first.
+    #[test]
+    fn war_paint_wins_over_the_generic_community_icon() {
+        let it = item("Smissmas Sweater War Paint", "", "abc123");
+        match pick_icon(&it, false) {
+            Some((key, IconPick::Url(url))) => {
+                assert_eq!(key, 16391);
+                assert!(url.contains("/assets/warpaint/16391.png"), "{url}");
+            }
+            other => panic!("expected the itempedia warpaint url, got {:?}", other.is_some()),
+        }
+    }
+
+    #[test]
+    fn ordinary_items_still_prefer_the_vpk() {
+        let it = item("Scattergun", "backpack/weapons/c_scattergun", "abc123");
+        match pick_icon(&it, true) {
+            Some((_, IconPick::Vpk(path))) => assert_eq!(path, "backpack/weapons/c_scattergun"),
+            _ => panic!("the VPK path must win for normal items"),
+        }
+    }
+
+    #[test]
+    fn no_icon_and_no_url_is_none() {
+        assert!(pick_icon(&item("Craft Bar Level 1", "", ""), false).is_none());
     }
 }
