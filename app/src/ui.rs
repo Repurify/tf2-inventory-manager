@@ -1159,7 +1159,12 @@ impl eframe::App for App {
                             }
                         }
                     }
-                    ui.checkbox(&mut self.sort_desc, "desc");
+                    // sort direction. It used to say "desc", which reads as "description" -
+                    // descriptions come from the item tooltip, this only flips the sort order.
+                    ui.checkbox(&mut self.sort_desc, "descending").on_hover_text(
+                        egui::RichText::new("sort direction: highest/last first. Applies to both sort buttons")
+                            .size(11.0),
+                    );
                     ui.separator();
                     if ui
                         .button("Dedupe uniques")
