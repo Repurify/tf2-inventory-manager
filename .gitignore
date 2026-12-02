@@ -23,3 +23,6 @@ SESSION_STATE.md
 # ...except the app icon, which is compiled into the binary
 !assets/*.png
 steam_appid.txt
+
+# local build flags: they contain this machine's home path and must never be published
+app/.cargo/
