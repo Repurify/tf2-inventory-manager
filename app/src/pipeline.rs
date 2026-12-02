@@ -407,7 +407,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             pos: c.item.position,
             id: c.item.id,
             defindex: c.item.def_index,
-            name,
+            name: qualified_name(&name_with_series(&name, c.kind, c.item), c.quality, c.item),
             weapon: c.name.clone(),
             quality: c.quality,
             slot: c.slot.clone(),
@@ -470,6 +470,56 @@ pub fn build(session: &mut Session) -> Result<Plan> {
 }
 
 /// Apply the plan: backup, batch, refresh, verify. Returns a human summary.
+
+
+
+/// The name the game prints: quality prefixes the item ("Strange Scattergun", "Unusual Team
+/// Captain"), and australium / festivized modify it too.
+fn qualified_name(name: &str, quality: u32, item: &crate::inventory::Item) -> String {
+    let has = |idx: u32| item.attributes.iter().any(|(d, v)| *d == idx && *v != 0);
+    let mut out = name.to_string();
+    if has(2027) {
+        out = format!("Australium {out}");
+    }
+    let prefix = match quality {
+        1 => "Genuine",
+        3 => "Vintage",
+        5 => "Unusual",
+        7 => "Community",
+        8 => "Valve",
+        9 => "Self-Made",
+        11 => "Strange",
+        13 => "Haunted",
+        14 => "Collector's",
+        15 => "Decorated",
+        _ => "",
+    };
+    if !prefix.is_empty() && !out.starts_with(prefix) {
+        out = format!("{prefix} {out}");
+    }
+    // "Festivized" sits outside the quality in the game's own wording
+    if has(2053) {
+        out = format!("Festivized {out}");
+    }
+    out
+}
+
+/// Crates all share one schema name ("Mann Co. Supply Crate"); the game shows the series
+/// too, which the item carries as attribute 187.
+fn name_with_series(name: &str, kind: Kind, item: &crate::inventory::Item) -> String {
+    if kind != Kind::Crate || name.contains('#') {
+        return name.to_string();
+    }
+    let series = item
+        .attributes
+        .iter()
+        .find(|(d, _)| *d == 187)
+        .map(|(_, v)| *v);
+    match series {
+        Some(n) if n > 0 => format!("{name} #{n}"),
+        _ => name.to_string(),
+    }
+}
 
 /// 1234 -> "1,234", the way the game groups counters.
 fn thousands(n: u32) -> String {
@@ -718,6 +768,95 @@ mod info_tests {
         );
         assert!(lines.iter().any(|l| l == "SHEEN: MANNDARIN"), "{lines:?}");
         assert!(lines.iter().any(|l| l == "KILLSTREAKS ACTIVE"), "{lines:?}");
+    }
+
+    /// Metal, keys and tokens must read the way the game labels them.
+    #[test]
+    fn craft_items_and_keys_are_named_like_the_game() {
+        let Ok(schema) = load_cached_schema() else {
+            return;
+        };
+        let mut got = Vec::new();
+        for def in [5000u32, 5001, 5002, 5003, 5021, 5022, 5023, 570, 5041, 5045] {
+            if let Some(d) = schema.get(def) {
+                got.push(format!("{def} = {}", schema.display(d)));
+            }
+        }
+        println!("{got:#?}");
+        assert!(got.contains(&"5002 = Refined Metal".to_string()), "{got:?}");
+        assert!(
+            got.contains(&"5021 = Mann Co. Supply Crate Key".to_string()),
+            "{got:?}"
+        );
+        assert!(got.contains(&"5000 = Scrap Metal".to_string()), "{got:?}");
+    }
+
+    /// Crates keep their series: "Mann Co. Supply Crate #83", not just the generic name.
+    #[test]
+    fn crates_carry_their_series_number() {
+        let Ok(schema) = load_cached_schema() else {
+            return;
+        };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let crate_item = raw(5022, 1, vec![(187, 83)]);
+        let c = rules::classify(&crate_item, &schema, &attrs);
+        let name = name_with_series(&c.name, c.kind, &crate_item);
+        assert_eq!(name, "Mann Co. Supply Crate #83");
+        // a crate with no series keeps the plain name
+        let plain = raw(5022, 1, vec![]);
+        let c = rules::classify(&plain, &schema, &attrs);
+        assert!(!name_with_series(&c.name, c.kind, &plain).contains('#'));
+    }
+
+    /// Audit every def the schema knows and list names that do not look like the game's.
+    #[test]
+    fn audit_names() {
+        let Ok(schema) = load_cached_schema() else {
+            return;
+        };
+        let mut bad = Vec::new();
+        for (defindex, def) in schema.items.iter() {
+            let name = schema.display(def);
+            let suspicious = name.is_empty()
+                || name.starts_with('#')
+                || name.contains('_')
+                || name.starts_with("Upgradeable")
+                || name.starts_with("Craft Bar")
+                || name.starts_with("Level ")
+                || name.starts_with("TF_")
+                || name == def.key;
+            if suspicious {
+                bad.push(format!("{defindex}: {name} | item_name={} name={}", def.item_name, def.name));
+            }
+        }
+        bad.sort();
+        println!("SUSPICIOUS {} of {}", bad.len(), schema.items.len());
+        for line in bad.iter().take(40) {
+            println!("  {line}");
+        }
+    }
+
+    /// The name has to read like the game: quality up front, australium and festivized too.
+    #[test]
+    fn names_carry_the_game_prefixes() {
+        let strange = raw(13, 1, vec![]);
+        assert_eq!(qualified_name("Scattergun", 11, &strange), "Strange Scattergun");
+        let unusual = raw(13, 1, vec![]);
+        assert_eq!(qualified_name("Team Captain", 5, &unusual), "Unusual Team Captain");
+        let plain = raw(13, 1, vec![]);
+        assert_eq!(qualified_name("Scattergun", 6, &plain), "Scattergun");
+        let australium = raw(13, 1, vec![(2027, 1)]);
+        assert_eq!(
+            qualified_name("Rocket Launcher", 11, &australium),
+            "Strange Australium Rocket Launcher"
+        );
+        let festivized = raw(13, 1, vec![(2053, 1)]);
+        assert_eq!(
+            qualified_name("Scattergun", 11, &festivized),
+            "Festivized Strange Scattergun"
+        );
+        // already prefixed names are left alone
+        assert_eq!(qualified_name("Strange Scattergun", 11, &plain), "Strange Scattergun");
     }
 
 }
