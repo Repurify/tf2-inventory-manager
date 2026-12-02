@@ -603,12 +603,34 @@ pub fn info_lines(
         if attr(Some(*idx)).unwrap_or(0) == 0 {
             continue;
         }
-        if let Some(name) = schema.attr_name(*idx) {
-            let clean = name
-                .trim_start_matches("SPELL: ")
-                .trim_start_matches("spell: ")
-                .to_uppercase();
-            out.push(format!("HALLOWEEN: {clean}"));
+        // the spell item that sets this attribute carries its name ("Halloween Spell:
+        // Exorcism"), and its "_Attr" token is the short form the weapon tooltip uses
+        let short = schema
+            .spell_by_attr
+            .get(idx)
+            .and_then(|def| schema.get(*def))
+            .map(|def| {
+                let token = format!("{}_Attr", def.item_name.trim_start_matches('#'));
+                schema
+                    .token(&token)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        schema
+                            .display(def)
+                            .trim_start_matches("Halloween Spell: ")
+                            .to_string()
+                    })
+            })
+            .or_else(|| schema.attr_name(*idx).map(|n| {
+                n.trim_start_matches("SPELL: ")
+                    .trim_start_matches("spell: ")
+                    .to_string()
+            }));
+        if let Some(name) = short {
+            out.push(format!(
+                "HALLOWEEN: {} (SPELL ONLY ACTIVE DURING EVENT)",
+                name.to_uppercase()
+            ));
         }
     }
 
@@ -1017,6 +1039,23 @@ mod info_tests {
         );
         assert!(lines.iter().any(|l| l == "SHEEN: MANNDARIN"), "{lines:?}");
         assert!(lines.iter().any(|l| l == "KILLSTREAKS ACTIVE"), "{lines:?}");
+    }
+
+    /// A spell prints like the game: "HALLOWEEN: EXORCISM (SPELL ONLY ACTIVE DURING EVENT)".
+    #[test]
+    fn spell_names_use_the_spell_item() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        // 1009 = Halloween death ghosts, the attribute Exorcism sets
+        let item = raw(201, 1, vec![(1009, 1)]);
+        let lines = info_lines(&schema, &item, &attrs, schema.get(201));
+        println!("{lines:#?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "HALLOWEEN: EXORCISM (SPELL ONLY ACTIVE DURING EVENT)"),
+            "{lines:?}"
+        );
     }
 
 }

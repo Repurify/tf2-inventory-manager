@@ -77,7 +77,8 @@ impl AttrIds {
             kill_eater: Some(214),
             kill_eater_score: Some(292),
             strange_parts: [(Some(379), Some(380)), (Some(381), Some(382)), (Some(383), Some(384))],
-            spell_attrs: vec![Some(1004), Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
+            // 1004 is "set item tint RGB" and is used by paint cans, not spells
+            spell_attrs: vec![Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
         }
     }
 }
@@ -375,6 +376,7 @@ mod tests {
         let schema = Schema {
             items: Default::default(),
             by_key: Default::default(),
+            spell_by_attr: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -396,6 +398,7 @@ mod tests {
         let schema = Schema {
             items: Default::default(),
             by_key: Default::default(),
+            spell_by_attr: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -414,7 +417,8 @@ mod tests {
             kill_eater: Some(214),
             kill_eater_score: Some(292),
             strange_parts: [(Some(379), Some(380)), (Some(381), Some(382)), (Some(383), Some(384))],
-            spell_attrs: vec![Some(1004), Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
+            // 1004 is "set item tint RGB" and is used by paint cans, not spells
+            spell_attrs: vec![Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
         };
         let gift = item(570, 6, 0, vec![(153, 1), (449, 1)]);
         let c = classify(&gift, &schema, &attrs);
@@ -434,6 +438,7 @@ mod tests {
         let schema = Schema {
             items: Default::default(),
             by_key: Default::default(),
+            spell_by_attr: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -452,7 +457,8 @@ mod tests {
             kill_eater: Some(214),
             kill_eater_score: Some(292),
             strange_parts: [(Some(379), Some(380)), (Some(381), Some(382)), (Some(383), Some(384))],
-            spell_attrs: vec![Some(1004), Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
+            // 1004 is "set item tint RGB" and is used by paint cans, not spells
+            spell_attrs: vec![Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
         };
         let future = item(205, 6, 0, vec![(211, u32::MAX / 2)]);
         assert!(!classify(&future, &schema, &attrs).tradable, "date is in the future");
@@ -484,6 +490,7 @@ mod tests {
         let schema = Schema {
             items: Default::default(),
             by_key: Default::default(),
+            spell_by_attr: Default::default(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -502,7 +509,7 @@ mod tests {
             kill_eater: Some(214),
             kill_eater_score: Some(292),
             strange_parts: [(Some(379), Some(380)), (Some(381), Some(382)), (Some(383), Some(384))],
-            spell_attrs: vec![Some(1004)],
+            spell_attrs: vec![Some(1009)],
         };
 
         // gift: untradable -> unmarketable, never craftable

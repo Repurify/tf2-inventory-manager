@@ -183,6 +183,9 @@ pub struct Schema {
     pub items: HashMap<u32, ItemDef>,
     /// items_game key -> defindex, so a prefab name ("weapon_flaregun") can be resolved
     pub by_key: HashMap<String, u32>,
+    /// spell attribute id (1004-1009) -> the spell item that applies it, e.g. 1009 -> the
+    /// "Halloween Spell: Exorcism" def. Built from each tool's `usage.attributes`.
+    pub spell_by_attr: HashMap<u32, u32>,
     /// lowercase attribute name -> attribute def index (resolved from the schema)
     pub attributes: HashMap<String, u32>,
     /// quality name -> id
@@ -246,6 +249,20 @@ impl Schema {
             }
         }
 
+        // which spell item applies which attribute: each spell lists what it sets in
+        // tool.usage.attributes, so invert that
+        let mut spell_by_attr: HashMap<u32, u32> = HashMap::new();
+        for (idx, (_, obj)) in &raw_by_index {
+            let Some(tool) = vdf::get_obj(obj, "tool") else { continue };
+            let Some(usage) = vdf::get_obj(tool, "usage") else { continue };
+            let Some(attrs) = vdf::get_obj(usage, "attributes") else { continue };
+            for (attr_name, _) in attrs {
+                if let Some(id) = attributes.get(&attr_name.to_ascii_lowercase()) {
+                    spell_by_attr.entry(*id).or_insert(*idx);
+                }
+            }
+        }
+
         let mut qualities = HashMap::new();
         if let Some(q_obj) = vdf::get_obj(&root, "qualities") {
             for (name, value) in q_obj {
@@ -287,6 +304,7 @@ impl Schema {
             paint_grades,
             items,
             by_key,
+            spell_by_attr,
             attributes,
             qualities,
             tokens: HashMap::new(),
