@@ -458,10 +458,10 @@ impl Filters {
         if self.class > 0 && !i.class.to_lowercase().contains(CLASSES[self.class]) {
             return false;
         }
-        if self.craftable_only && !i.craftable {
+        if self.craftable_only && i.craftable != Some(true) {
             return false;
         }
-        if self.tradable_only && !i.tradable {
+        if self.tradable_only && i.tradable != Some(true) {
             return false;
         }
         if self.halloween_only && !i.halloween {
@@ -855,14 +855,19 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
         );
     }
     ui.add_space(2.0);
+    // only the tags the data actually gives us: an item with no evidence gets no claim
     let mut flags = Vec::new();
-    if it.craftable {
-        flags.push("CRAFTABLE");
-    } else {
-        flags.push("NOT CRAFTABLE");
+    for (value, yes, no) in [
+        (it.craftable, "CRAFTABLE", "NOT CRAFTABLE"),
+        (it.tradable, "TRADABLE", "NOT TRADABLE"),
+        (it.marketable, "MARKETABLE", "NOT MARKETABLE"),
+    ] {
+        match value {
+            Some(true) => flags.push(yes),
+            Some(false) => flags.push(no),
+            None => {}
+        }
     }
-    flags.push(if it.tradable { "TRADABLE" } else { "NOT TRADABLE" });
-    flags.push(if it.marketable { "MARKETABLE" } else { "NOT MARKETABLE" });
     // usable items carry their remaining charges in `quantity`: dueling mini-games 5,
     // noise makers 25 (Valve's own WebAPI calls this the item's "uses")
     let flags_line = if it.uses > 1 {
@@ -1374,7 +1379,12 @@ fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collect
     // `false < true`, so an uncraftable copy beats a craftable one, then an untradable one.
     let mut keep: HashMap<u32, (bool, bool, u64)> = HashMap::new();
     for i in dupes() {
-        let rank = (i.craftable, i.tradable, i.id);
+        // None ranks as "unknown" and sorts after false, so a copy the data pins down wins
+        let rank = (
+            i.craftable.unwrap_or(true),
+            i.tradable.unwrap_or(true),
+            i.id,
+        );
         match keep.get(&i.defindex) {
             Some(best) if (best.0, best.1, best.2) <= rank => {}
             _ => {
@@ -1563,6 +1573,15 @@ impl eframe::App for App {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("FILTER").size(11.0).weak());
                     ui.add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut self.filters.text).hint_text("name"));
+                    // one click empties the box, so the next search starts clean
+                    let cross = char::from_u32(0x00d7).unwrap_or('x').to_string();
+                    let clear = egui::Button::new(egui::RichText::new(&cross).size(13.0))
+                        .min_size([18.0, 20.0].into());
+                    if self.filters.text.is_empty() {
+                        ui.add_enabled(false, clear);
+                    } else if ui.add(clear).on_hover_text("clear the search").clicked() {
+                        self.filters.text.clear();
+                    }
 
                     let qualities = self.qualities.clone();
                     egui::ComboBox::from_id_salt("q")
@@ -3058,9 +3077,9 @@ mod dupe_filter_tests {
             class: "scout".into(),
             kind: Kind::Weapon,
             halloween: false,
-            craftable,
-            tradable,
-            marketable: true,
+            craftable: Some(craftable),
+            tradable: Some(tradable),
+            marketable: Some(true),
             uses: 0,
             info: Vec::new(),
             icon: String::new(),
@@ -3129,10 +3148,10 @@ mod icon_pick_tests {
             class: "all-class".into(),
             kind: Kind::Tool,
             halloween: false,
-            craftable: true,
-            tradable: true,
+            craftable: Some(true),
+            tradable: Some(true),
             uses: 0,
-            marketable: true,
+            marketable: Some(true),
             info: Vec::new(),
             icon: icon.to_string(),
             icon_url: icon_url.to_string(),

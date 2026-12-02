@@ -580,11 +580,11 @@ fn demo_plan() -> Result<pipeline::Plan> {
             halloween: d.is_halloween_only() || n % 13 == 0,
             // a slice of copies is untradable / uncraftable, so "dupes" rules have
             // ineligible items to deal with instead of an easy all-green set
-            craftable: n % 9 != 0,
-            tradable: n % 7 != 0,
+            craftable: Some(n % 9 != 0),
+            tradable: Some(n % 7 != 0),
             // give a few demo items charges so the tooltip line can be seen
             uses: if n % 23 == 0 { 5 } else { 0 },
-            marketable: n % 11 != 0,
+            marketable: Some(n % 11 != 0),
             info: Vec::new(),
             icon: d.image_inventory.clone(),
             icon_url: String::new(),
@@ -970,8 +970,8 @@ mod demo_tests {
         }
 
         // dupes and ineligible copies have to exist, or the dedupe rules can't be exercised
-        assert!(plan.items.iter().any(|i| !i.craftable), "no uncraftable demo item");
-        assert!(plan.items.iter().any(|i| !i.tradable), "no untradable demo item");
+        assert!(plan.items.iter().any(|i| i.craftable == Some(false)), "no uncraftable demo item");
+        assert!(plan.items.iter().any(|i| i.tradable == Some(false)), "no untradable demo item");
         assert!(plan.items.iter().any(|i| i.halloween), "no holiday demo item");
         assert!(plan.items.iter().any(|i| i.kind == crate::rules::Kind::Crate), "no crate demo item");
     }

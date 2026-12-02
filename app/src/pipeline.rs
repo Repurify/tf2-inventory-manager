@@ -27,10 +27,10 @@ pub struct ItemView {
     pub class: String,
     pub kind: Kind,
     pub halloween: bool,
-    pub craftable: bool,
-    pub tradable: bool,
+    pub craftable: Option<bool>,
+    pub tradable: Option<bool>,
     /// tradable *and* not flagged unmarketable
-    pub marketable: bool,
+    pub marketable: Option<bool>,
     /// in-game style detail lines: level, custom name, spells, killstreak, strange counters
     pub info: Vec<String>,
     /// remaining uses for usable items (dueling mini-game 5, noise maker 25); 0 for the rest
@@ -317,10 +317,10 @@ pub fn build(session: &mut Session) -> Result<Plan> {
                     // Steam's tags win for trade/market: its community page is what the
                     // game and the user see ("Tradable, Not Marketable" on a plain weapon)
                     if let Some(v) = e.tradable {
-                        c.tradable = v;
+                        c.tradable = Some(v);
                     }
                     if let Some(v) = e.marketable {
-                        c.marketable = v;
+                        c.marketable = Some(v);
                     }
                     if !e.icon_url.is_empty() {
                         // kept for every item: the UI falls back to it when the
@@ -1146,28 +1146,27 @@ mod info_tests {
         );
     }
 
-    /// Craftability comes from the recipe: a tool like the Soul Gargoyle has no craft_class,
-    /// so it is not craftable even though nothing flags it.
+    /// The Soul Gargoyle's definition carries `"cannot trade" 1` and `"never craftable" 1` as
+    /// static attrs - that is where its Steam tags come from, not from per-item attributes.
     #[test]
-    fn tools_are_not_craftable_but_weapons_are() {
+    fn static_attrs_decide_the_tags() {
         let Ok(schema) = load_cached_schema() else { return };
         let attrs = rules::AttrIds::from_schema(&schema);
         let tool = raw(5826, 1, vec![(214, 13656)]);
         let c = rules::classify(&tool, &schema, &attrs);
-        println!("tool: craftable={} tradable={} marketable={}", c.craftable, c.tradable, c.marketable);
-        assert!(!c.craftable, "Soul Gargoyle has no recipe");
+        println!("soul gargoyle: craft={:?} trade={:?} mkt={:?}", c.craftable, c.tradable, c.marketable);
+        assert_eq!(c.tradable, Some(false), "static 'cannot trade' 1");
+        assert_eq!(c.craftable, Some(false), "static 'never craftable' 1");
 
-        for d in [30397u32, 31553, 5021, 5013, 115, 167, 5888, 5978] {
-            if let Some(def) = schema.get(d) {
-                println!(
-                    "def {d}: class={:?} prefabs={:?}",
-                    def.item_class, def.prefabs
-                );
-            }
-        }
+        // a stock weapon has a recipe and no blockers
         let gun = raw(201, 1, vec![]);
-        let c = rules::classify(&gun, &schema, &attrs);
-        assert!(c.craftable, "a weapon has a recipe");
+        assert_eq!(rules::classify(&gun, &schema, &attrs).craftable, Some(true));
+
+        // a case has craft_class supply_crate, which is not a recipe
+        let case = raw(5978, 1, vec![]);
+        let c = rules::classify(&case, &schema, &attrs);
+        println!("case: craft={:?}", c.craftable);
+        assert_eq!(c.craftable, Some(false), "crates cannot be crafted");
     }
 
     /// Print the three flags for every distinct def in the live bag, so wrong ones stand out.
@@ -1189,7 +1188,7 @@ mod info_tests {
             it.quality = item["quality"].as_u64().unwrap_or(6) as u32;
             let c = rules::classify(&it, &schema, &attrs);
             seen.entry(def).or_insert_with(|| format!(
-                "{:22} craft={} trade={} mkt={}",
+                "{:22} craft={:?} trade={:?} mkt={:?}",
                 c.name, c.craftable, c.tradable, c.marketable
             ));
         }

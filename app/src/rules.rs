@@ -22,10 +22,11 @@ pub struct Classified<'a> {
     pub kind: Kind,
     pub name: String,
     pub quality: u32,
-    pub craftable: bool,
-    pub tradable: bool,
+    /// None = nothing in the data says either way, so the UI must not claim one
+    pub craftable: Option<bool>,
+    pub tradable: Option<bool>,
     /// marketable = tradable and not explicitly flagged unmarketable (2028 = 0)
-    pub marketable: bool,
+    pub marketable: Option<bool>,
     pub reskin: bool,
     pub halloween: bool,
     pub achievement: bool,
@@ -113,40 +114,70 @@ pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Clas
         }
     };
 
-    let always_tradable = has_attr(item, attrs.always_tradable);
-    let cannot_trade = has_attr(item, attrs.cannot_trade);
-    // Self-Made / Community / Valve qualities are never tradable regardless of
-    // what attributes the item carries.
+    // Attribute lookups have to see the definition's own `static_attrs` - "cannot trade" 1,
+    // "never craftable" 1 and "is marketable" 0 are baked into the def, so the GC never
+    // repeats them per item. That is how the Soul Gargoyle gets its Not Tradable tag.
+    let attr = |index: Option<u32>| -> Option<u32> {
+        let index = index?;
+        item.attributes
+            .iter()
+            .find(|(a, _)| *a == index)
+            .map(|(_, v)| *v)
+            .or_else(|| def.and_then(|d| d.static_attrs.get(&index).copied()))
+    };
+    let flagged = |index: Option<u32>| attr(index).is_some_and(|v| v != 0);
+
     let locked_quality = matches!(item.quality, 8 | 9 | 10);
-    // "tradable after date" (211) is a unix timestamp: the item becomes tradable once it
-    // has passed. Gift-wrapped items and fresh drops carry it.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let waiting_to_trade = attr_value(item, attrs.tradable_after)
+    let waiting_to_trade = attr(attrs.tradable_after)
         .map(|t| t as i64 > now)
         .unwrap_or(false);
-    let tradable =
-        always_tradable || (!cannot_trade && !waiting_to_trade && !locked_quality && item.origin != 1);
+    let tradable = if flagged(attrs.always_tradable) {
+        Some(true)
+    } else if flagged(attrs.cannot_trade) || waiting_to_trade || locked_quality || item.origin == 1 {
+        Some(false)
+    } else if attr(attrs.cannot_trade).is_some() || attr(attrs.tradable_after).is_some() {
+        // a cleared flag ("cannot trade" 0) is evidence of the opposite
+        Some(true)
+    } else {
+        // nothing says either way - the community inventory fills this in when it can
+        None
+    };
 
-    // Craftable needs a recipe *and* no "never craftable" (449). A weapon or a hat has a
-    // craft_class; tools like the Soul Gargoyle, keys and crates have none, which is why
-    // they cannot be crafted even when nothing flags them.
-    // either field marks a recipe: stock weapons carry craft_material_type "weapon" with an
-    // empty craft_class, while tools like the Soul Gargoyle have neither
+    // Craftable: a recipe, none of the "never craftable" signals, and not a crate. Crates
+    // carry craft_class "supply_crate" from the schema but cannot be crafted.
     let has_recipe = def
-        .map(|d| !d.craft_class.is_empty() || !d.craft_material_type.is_empty())
+        .map(|d| {
+            let class = d.craft_class.to_ascii_lowercase();
+            let material = d.craft_material_type.to_ascii_lowercase();
+            let is_crate = class.contains("crate") || material.contains("crate");
+            !is_crate && (!class.is_empty() || !material.is_empty())
+        })
         .unwrap_or(false);
-    // some defs say it structurally with the `no_craft` prefab instead of attribute 449
-    let no_craft = def
+    let no_craft_prefab = def
         .map(|d| d.prefabs.iter().any(|p| p.eq_ignore_ascii_case("no_craft")))
         .unwrap_or(false);
-    let craftable = has_recipe && !no_craft && !has_attr(item, attrs.cannot_craft);
+    let craftable = if no_craft_prefab || flagged(attrs.cannot_craft) {
+        Some(false)
+    } else if def.is_none() {
+        None
+    } else if has_recipe {
+        Some(true)
+    } else {
+        // no recipe and no flag: nothing claims craftable, so say nothing
+        Some(false)
+    };
 
-    // marketable needs the item to be tradable first, and "is marketable" = 0 vetoes it
-    let marketable_flag = attr_value(item, attrs.marketable).unwrap_or(1);
-    let marketable = tradable && marketable_flag != 0;
+    // Marketable is its own tag: 1 says yes, 0 says no, absent says nothing - except that a
+    // non-tradable item can never be sold, which Steam states as "Not Marketable" too.
+    let marketable = match attr(attrs.marketable) {
+        Some(v) => Some(v != 0),
+        None if tradable == Some(false) => Some(false),
+        None => None,
+    };
 
     let halloween = def.map(|d| d.is_halloween_only()).unwrap_or(false)
         || has_attr(item, attrs.halloween_item);
@@ -211,8 +242,8 @@ impl Condition {
         match self {
             Condition::Kind(k) => c.kind == *k,
             Condition::Quality(q) => c.quality == *q,
-            Condition::Craftable(v) => c.craftable == *v,
-            Condition::Tradable(v) => c.tradable == *v,
+            Condition::Craftable(v) => c.craftable == Some(*v),
+            Condition::Tradable(v) => c.tradable == Some(*v),
             Condition::Reskin(v) => c.reskin == *v,
             Condition::Halloween(v) => c.halloween == *v,
             Condition::Achievement(v) => c.achievement == *v,
@@ -406,7 +437,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, tradable_after: None, marketable: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None, kill_eater: None, kill_eater_score: None, strange_parts: [(None, None); 3], spell_attrs: Vec::new() };
+        let attrs = AttrIds { cannot_trade: Some(153), cannot_craft: Some(449), always_tradable: Some(195), tradable_after: Some(211), marketable: Some(2028), halloween_item: None, killstreak_tier: Some(2025), crate_series: None, kill_eater: None, kill_eater_score: None, strange_parts: [(None, None); 3], spell_attrs: Vec::new() };
         let it = item(13, QUALITY_UNIQUE, 0, vec![(2025, 2)]);
         let c = classify(&it, &schema, &attrs);
         assert!(Condition::All(vec![Condition::Quality(QUALITY_UNIQUE), Condition::Craftable(true)]).matches(&c));
@@ -447,15 +478,16 @@ mod tests {
         };
         let gift = item(570, 6, 0, vec![(153, 1), (449, 1)]);
         let c = classify(&gift, &schema, &attrs);
-        assert!(!c.craftable, "giftapult is never craftable");
-        assert!(!c.tradable, "giftapult cannot be traded");
+        assert_eq!(c.craftable, Some(false), "giftapult is never craftable");
+        assert_eq!(c.tradable, Some(false), "giftapult cannot be traded");
 
         // a plain unique weapon with no flags is both
         // no schema def in this stub, so no recipe: not craftable, but still tradable
         let plain = item(205, 6, 0, vec![]);
         let c = classify(&plain, &schema, &attrs);
-        assert!(!c.craftable, "no recipe in a stub schema");
-        assert!(c.tradable);
+        assert_eq!(c.craftable, None, "nothing known about a def-less stub item");
+        // nothing on a bare stub item says tradable either way, so no claim is made
+        assert_eq!(c.tradable, None);
     }
 
     /// "tradable after date" (211) holds a unix timestamp: future means not yet tradable.
@@ -489,9 +521,9 @@ mod tests {
             spell_attrs: vec![Some(1005), Some(1006), Some(1007), Some(1008), Some(1009)],
         };
         let future = item(205, 6, 0, vec![(211, u32::MAX / 2)]);
-        assert!(!classify(&future, &schema, &attrs).tradable, "date is in the future");
+        assert_eq!(classify(&future, &schema, &attrs).tradable, Some(false), "date is in the future");
         let past = item(205, 6, 0, vec![(211, 1000)]);
-        assert!(classify(&past, &schema, &attrs).tradable, "date has passed");
+        assert_eq!(classify(&past, &schema, &attrs).tradable, Some(true), "date has passed");
     }
 
     /// End-to-end: the real items_game has to resolve these names to these ids, or every
@@ -545,20 +577,24 @@ mod tests {
         // gift: untradable -> unmarketable, never craftable
         let gift = item(570, 6, 0, vec![(153, 1), (449, 1)]);
         let c = classify(&gift, &schema, &attrs);
-        assert!(!c.tradable && !c.marketable && !c.craftable);
+        assert_eq!(c.tradable, Some(false));
+        assert_eq!(c.marketable, Some(false));
+        assert_eq!(c.craftable, Some(false), "449 is present");
 
         // tradable but explicitly unmarketable
         let locked = item(205, 6, 0, vec![(2028, 0)]);
         let c = classify(&locked, &schema, &attrs);
-        assert!(c.tradable, "still tradable");
-        assert!(!c.marketable, "2028 = 0 vetoes the market");
-        assert!(!c.craftable, "a stub schema has no recipe");
+        // 2028 says nothing about trading, so no claim is made either way
+        assert_eq!(c.tradable, None);
+        assert_eq!(c.marketable, Some(false), "2028 = 0 vetoes the market");
+        assert_eq!(c.craftable, None, "a stub schema knows no recipe");
 
-        // plain weapon: all three
+        // a bare stub item carries no evidence at all, so no tag is invented for it
         let plain = item(205, 6, 0, vec![]);
         let c = classify(&plain, &schema, &attrs);
-        assert!(c.tradable && c.marketable);
-        assert!(!c.craftable, "no def in the stub schema means no recipe");
+        assert_eq!(c.tradable, None);
+        assert_eq!(c.marketable, None);
+        assert_eq!(c.craftable, None);
     }
 
 }

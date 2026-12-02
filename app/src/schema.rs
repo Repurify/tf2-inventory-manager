@@ -28,6 +28,11 @@ pub struct ItemDef {
     pub item_quality: String,
     pub craft_class: String,
     pub craft_material_type: String,
+    /// `static_attrs` on the definition (and inherited from its prefabs), keyed by attribute
+    /// id: "cannot trade" 1, "never craftable" 1, "is marketable" 0 and friends. These are
+    /// baked into every item made from the def, which is why the game shows them as tags
+    /// even though the GC never sends them as per-item attributes.
+    pub static_attrs: HashMap<u32, u32>,
     pub base_item_name: String,
     pub holiday_restriction: String,
     /// e.g. "backpack/weapons/c_models/c_scattergun" — the backpack icon path
@@ -231,15 +236,6 @@ impl Schema {
             }
         }
 
-        let mut items = HashMap::with_capacity(raw_by_index.len());
-        let mut by_key = HashMap::with_capacity(raw_by_index.len());
-        for (idx, (name, obj)) in &raw_by_index {
-            let mut seen = Vec::new();
-            let resolved = resolve_item(*idx, name, obj, &raw_by_name, &mut seen);
-            items.insert(*idx, resolved);
-            by_key.insert(name.to_string(), *idx);
-        }
-
         let mut attributes = HashMap::new();
         if let Some(attr_obj) = vdf::get_obj(&root, "attributes") {
             for (idx_str, value) in attr_obj {
@@ -253,6 +249,15 @@ impl Schema {
                     }
                 }
             }
+        }
+
+        let mut items = HashMap::with_capacity(raw_by_index.len());
+        let mut by_key = HashMap::with_capacity(raw_by_index.len());
+        for (idx, (name, obj)) in &raw_by_index {
+            let mut seen = Vec::new();
+            let resolved = resolve_item(*idx, name, obj, &raw_by_name, &attributes, &mut seen);
+            items.insert(*idx, resolved);
+            by_key.insert(name.to_string(), *idx);
         }
 
         let mut score_types: HashMap<u32, String> = HashMap::new();
@@ -763,6 +768,7 @@ fn resolve_item(
     key: &str,
     raw: &Obj,
     all: &HashMap<&str, &Obj>,
+    attrs: &HashMap<String, u32>,
     seen: &mut Vec<String>,
 ) -> ItemDef {
     if seen.len() > 16 || seen.iter().any(|s| s == key) {
@@ -782,7 +788,7 @@ fn resolve_item(
             for name in pname.split_whitespace() {
                 let Some(parent) = all.get(name) else { continue };
                 let mut branch = seen.clone();
-                let parent_def = resolve_item(0, name, parent, all, &mut branch);
+                let parent_def = resolve_item(0, name, parent, all, attrs, &mut branch);
                 merge(&mut def, &parent_def);
                 def.prefabs.push(name.to_string());
             }
@@ -790,7 +796,7 @@ fn resolve_item(
     }
 
     // then the item's own fields
-    apply_fields(&mut def, raw);
+    apply_fields(&mut def, raw, attrs);
     def
 }
 
@@ -826,7 +832,7 @@ fn merge(into: &mut ItemDef, from: &ItemDef) {
     }
 }
 
-fn apply_fields(def: &mut ItemDef, raw: &Obj) {
+fn apply_fields(def: &mut ItemDef, raw: &Obj, attrs: &HashMap<String, u32>) {
     if let Some(v) = vdf::get_str(raw, "name") {
         def.name = v.to_string();
     }
@@ -854,6 +860,19 @@ fn apply_fields(def: &mut ItemDef, raw: &Obj) {
     }
     if let Some(v) = vdf::get_str(raw, "craft_material_type") {
         def.craft_material_type = v.to_string();
+    }
+    // static_attrs are attribute names, so they need the attribute table; wildcard handles
+    // ""
+    if let Some(static_attrs) = vdf::get_obj(raw, "static_attrs") {
+        for (name, value) in static_attrs {
+            let Some(text) = value.as_str() else { continue };
+            let Some(id) = attrs.get(&name.to_ascii_lowercase()).copied() else {
+                continue;
+            };
+            if let Ok(n) = text.trim().parse::<u32>() {
+                def.static_attrs.insert(id, n);
+            }
+        }
     }
     if let Some(v) = vdf::get_str(raw, "base_item_name") {
         def.base_item_name = v.to_string();

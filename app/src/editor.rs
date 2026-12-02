@@ -693,13 +693,14 @@ impl Editor {
             ids.sort_by_key(|id| {
                 let i = &self.items[id];
                 // prefer uncraftable (false sorts first), then untradeable
-                (i.craftable, i.tradable, i.defindex, *id)
+                (i.craftable == Some(true), i.tradable == Some(true), i.defindex, *id)
             });
             let collection_copy = ids[0];
             keep.push(collection_copy);
             for id in &ids[1..] {
                 let item = &self.items[id];
-                if item.craftable && item.tradable {
+                // duplicate weapons: keep the copy that is actually tradable and craftable
+                if item.craftable == Some(true) && item.tradable == Some(true) {
                     dupes.push(*id);
                 } else {
                     // never put an ineligible item into the crafting section
@@ -839,9 +840,9 @@ mod tests {
             class: class.to_string(),
             kind: Kind::Weapon,
             halloween: false,
-            craftable,
-            tradable,
-            marketable: true,
+            craftable: Some(craftable),
+            tradable: Some(tradable),
+            marketable: Some(true),
             uses: 0,
             info: Vec::new(),
             icon: String::new(),
