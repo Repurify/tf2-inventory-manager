@@ -369,6 +369,10 @@ struct App {
     dest_page: u32,
     sort_desc: bool,
     message: String,
+    /// when the planned layout was last written to disk
+    last_plan_save: std::time::Instant,
+    settings: crate::settings::Settings,
+    show_settings: bool,
 }
 
 impl App {
@@ -402,6 +406,9 @@ impl App {
             dest_page: 3,
             sort_desc: false,
             message: String::new(),
+            last_plan_save: std::time::Instant::now(),
+            settings: crate::settings::load(&crate::settings::path()),
+            show_settings: false,
         }
     }
 
@@ -433,7 +440,19 @@ impl App {
                         let pages = (plan.slots / PER_PAGE).max(plan.pages).max(1);
                         self.page_plan = self.page_plan.clamp(1, pages);
                         if rebuild {
-                            self.editor = Some(Editor::from_plan(&plan));
+                            let mut editor = Editor::from_plan(&plan);
+                            // pick up where the last session left off, when the save still
+                            // describes this bag
+                            if let Some(saved) = crate::planned::load(&crate::planned::path()) {
+                                if let Some(n) = crate::planned::apply(&mut editor, &saved) {
+                                    self.message =
+                                        format!("restored the planned layout ({n} items)");
+                                }
+                            }
+                            self.editor = Some(editor);
+                        }
+                        if msg.applied {
+                            crate::planned::clear(&crate::planned::path());
                         }
                         self.set_plan(plan);
                         self.error = None;
@@ -1019,6 +1038,16 @@ fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collect
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        // remember the plan a couple of seconds after the last edit, so closing the window
+        // (or a crash) never costs a whole rearrangement
+        if let Some(e) = &self.editor {
+            if e.is_dirty() && self.last_plan_save.elapsed() > std::time::Duration::from_secs(2) {
+                if let Err(err) = crate::planned::save(&crate::planned::path(), e) {
+                    eprintln!("[planned] save failed: {err}");
+                }
+                self.last_plan_save = std::time::Instant::now();
+            }
+        }
         if self.filters.hide_dupes {
             if let Some(plan) = &self.plan {
                 self.filters.hidden_dupes = hidden_duplicate_weapons(&plan.items);
@@ -1334,6 +1363,10 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(40, 37, 36)).inner_margin(10.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if gear_button(ui, self.show_settings).clicked() {
+                        self.show_settings = !self.show_settings;
+                    }
+                    ui.add_space(6.0);
                     if tab_button(ui, "CURRENT", self.tab == Tab::Current) {
                         self.tab = Tab::Current;
                     }
@@ -1348,9 +1381,107 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new(hint).size(10.0).weak());
                 });
                 ui.add_space(6.0);
-                let editable = self.tab == Tab::Planned;
-                self.backpack(ui, &plan, editable);
+                match self.settings.layout {
+                    crate::settings::LayoutMode::SideBySide => {
+                        // both bags at once: left is the truth from Steam, right is the plan
+                        ui.columns(2, |cols| {
+                            cols[0].label(
+                                egui::RichText::new("CURRENT - live from Steam, read only")
+                                    .size(9.5)
+                                    .color(egui::Color32::from_rgb(170, 161, 137)),
+                            );
+                            self.backpack(&mut cols[0], &plan, false);
+                            cols[1].label(
+                                egui::RichText::new("PLANNED - editable, nothing sent until Apply")
+                                    .size(9.5)
+                                    .color(egui::Color32::from_rgb(170, 161, 137)),
+                            );
+                            self.backpack(&mut cols[1], &plan, true);
+                        });
+                    }
+                    crate::settings::LayoutMode::Tabs => {
+                        let editable = self.tab == Tab::Planned;
+                        self.backpack(ui, &plan, editable);
+                    }
+                }
             });
+
+        if self.show_settings {
+            self.settings_window(ctx);
+        }
+    }
+}
+
+
+/// TF2-style cog: eight spokes around a ring, drawn rather than typed so it cannot fall
+/// back to a missing-glyph box like the W did.
+fn gear_button(ui: &mut egui::Ui, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    let col = if active {
+        egui::Color32::from_rgb(207, 106, 50)
+    } else if resp.hovered() {
+        egui::Color32::from_rgb(235, 226, 202)
+    } else {
+        egui::Color32::from_rgb(170, 161, 137)
+    };
+    let c = rect.center();
+    let p = ui.painter();
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let dir = egui::vec2(a.cos(), a.sin());
+        p.line_segment(
+            [c + dir * 6.0, c + dir * 9.5],
+            egui::Stroke::new(2.5, col),
+        );
+    }
+    p.circle_stroke(c, 5.5, egui::Stroke::new(2.0, col));
+    p.circle_filled(c, 1.8, col);
+    resp.on_hover_text(
+        egui::RichText::new("settings: layout, housekeeping").size(11.0),
+    )
+}
+
+impl App {
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        let before = self.settings.layout;
+        egui::Window::new("SETTINGS")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                ui.label(
+                    egui::RichText::new("BACKPACK LAYOUT")
+                        .size(10.0)
+                        .color(egui::Color32::from_rgb(170, 161, 137)),
+                );
+                ui.add_space(4.0);
+                ui.radio_value(
+                    &mut self.settings.layout,
+                    crate::settings::LayoutMode::Tabs,
+                    "tabs - one bag at a time (CURRENT / PLANNED)",
+                );
+                ui.radio_value(
+                    &mut self.settings.layout,
+                    crate::settings::LayoutMode::SideBySide,
+                    "side by side - both bags at once",
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(
+                        "The choice is remembered between runs.",
+                    )
+                    .size(9.5)
+                    .weak(),
+                );
+            });
+        self.show_settings = open;
+        if self.settings.layout != before {
+            if let Err(err) = crate::settings::save(&crate::settings::path(), &self.settings) {
+                eprintln!("[settings] save failed: {err}");
+            }
+        }
     }
 }
 
@@ -1400,7 +1531,17 @@ impl App {
                     } else {
                         plan.items.iter().find(|i| i.pos == pos).map(|i| i.id)
                     };
-                    let item = item_id.and_then(|id| plan.items.iter().find(|i| i.id == id));
+                    // "hide duplicate weapons" really hides: the extra copies are drawn as
+                    // empty slots, not dimmed items. Clicking one cannot select it either.
+                    let hidden_by_dupe_filter = self.filters.hide_dupes
+                        && item_id
+                            .map(|id| self.filters.hidden_dupes.contains(&id))
+                            .unwrap_or(false);
+                    let item = if hidden_by_dupe_filter {
+                        None
+                    } else {
+                        item_id.and_then(|id| plan.items.iter().find(|i| i.id == id))
+                    };
                     let selected = editable
                         && item_id
                             .map(|id| {
@@ -1427,7 +1568,7 @@ impl App {
                         label_px,
                     );
 
-                    if editable {
+                    if editable && !hidden_by_dupe_filter {
                         let r = resp.clone();
                         if r.clicked() {
                             let m = ui.input(|i| i.modifiers);
@@ -1435,7 +1576,12 @@ impl App {
                             let toggle = m.command || m.ctrl || m.alt;
                             clicked = Some((pos, item_id, m.shift, toggle, m.alt));
                         }
-                        if r.drag_started() {
+                        // In side-by-side the left panel is the source you drag *from*,
+                        // so a drag may start on a read-only bag; the drop lands on the
+                        // editable one (or the same one, which just re-orders).
+                        let drag_from_here = editable
+                            || self.settings.layout == crate::settings::LayoutMode::SideBySide;
+                        if drag_from_here && r.drag_started() {
                             if let (Some(e), Some(id)) = (&mut self.editor, item_id) {
                                 if !e.selection.contains(&id) {
                                     e.select_only(id);
@@ -1448,7 +1594,10 @@ impl App {
                             && self.editor.as_ref().and_then(|e| e.dragging).is_some()
                         {
                             if let Some(e) = &mut self.editor {
-                                if let Some(id) = e.dragging.take() {
+                                // keep `dragging` set: move_selection_to uses it as the
+                                // anchor so a multi-item drop keeps its shape. Clearing it
+                                // first anchored the block on the wrong item.
+                                if let Some(id) = e.dragging {
                                     let n = e.selection.len().max(1);
                                     // dropping a multi-selection moves all of it
                                     if e.selection.contains(&id) && e.selection.len() > 1 {
@@ -1465,6 +1614,7 @@ impl App {
                                     self.message = format!(
                                         "moved {n} item(s) to page {page_hit}, slot {pos}"
                                     );
+                                    e.dragging = None;
                                 }
                             }
                         }
@@ -1591,7 +1741,7 @@ impl App {
             self.page_hover = None;
         }
 
-        if let Some((_pos, item_id, shift, toggle, _alt)) = clicked {
+        if let Some((pos, item_id, shift, toggle, _alt)) = clicked {
             if let Some(e) = &mut self.editor {
                 match item_id {
                     Some(id) => {
@@ -1606,10 +1756,19 @@ impl App {
                         }
                     }
                     None => {
-                        // Explorer-style: clicking empty space deselects.
-                        // It never moves anything - only a drag does that.
-                        e.clear_selection();
-                        self.message.clear();
+                        // Click-to-move: with something selected, clicking an empty slot
+                        // moves the selection there (same insert rules as a drag). With
+                        // nothing selected there is nothing to move, so just clear.
+                        if e.selection.is_empty() {
+                            self.message.clear();
+                        } else {
+                            let n = e.selection.len();
+                            e.move_selection_to(pos);
+                            let page_hit = (pos - 1) / crate::editor::SLOTS_PER_PAGE + 1;
+                            self.page_plan = page_hit;
+                            self.message =
+                                format!("moved {n} item(s) to page {page_hit}, slot {pos}");
+                        }
                     }
                 }
             }

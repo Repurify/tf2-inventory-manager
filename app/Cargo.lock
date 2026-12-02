@@ -2085,6 +2085,7 @@ dependencies = [
  "image",
  "libloading",
  "prost",
+ "serde",
  "serde_json",
  "tf2-enum",
  "ureq",

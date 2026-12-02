@@ -16,11 +16,13 @@ mod icons;
 mod inventory;
 mod layout;
 mod pipeline;
+mod planned;
 mod planner;
 mod proto;
 mod rules;
 mod schema;
 mod session;
+mod settings;
 mod ui;
 mod vdf;
 mod vpk;
@@ -582,6 +584,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
     }
 
     let desired: BTreeMap<u32, u64> = items.iter().map(|i| (i.pos, i.id)).collect();
+
     Ok(pipeline::Plan {
         // placeholder: the demo never talks to Steam
         steam_id: 76561190000000000,

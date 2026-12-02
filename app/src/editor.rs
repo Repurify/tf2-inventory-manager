@@ -164,37 +164,56 @@ impl Editor {
         }
     }
 
-    /// Move the selection so it starts at `start_slot`.
+    /// Move the selection so the **anchor** lands on `start_slot`, keeping the shape.
     ///
-    /// This is an **insert**, not a hunt for free slots. The selection takes
-    /// `start_slot..start_slot + n`; anything already sitting on a target slot is pushed
-    /// forward exactly one slot, and if that slot is taken too it is pushed again, until
-    /// the chain reaches a gap. A drop near the end of a page therefore spills onto the
-    /// next page instead of evaporating, and nothing is removed without being re-placed:
-    /// the whole move is built in `next` and committed only when every id has a home.
+    /// Dropping two items that sit three slots apart must put them three slots apart at the
+    /// destination, not pack them next to each other: every selected item keeps its offset
+    /// from the item being dragged. Each drop is an insert - an occupant of a target slot is
+    /// carried forward one slot at a time until the chain reaches a gap - so a drop near the
+    /// end of a page spills onto the next page instead of evaporating.
+    ///
+    /// The anchor is the item under the cursor (`dragging`); for moves with no drag, such as
+    /// "move to page", it is the selected item that currently sits earliest in the bag.
     pub fn move_selection_to(&mut self, start_slot: u32) {
         if self.selection.is_empty() || start_slot == 0 || start_slot > self.slots {
             return;
         }
 
         let mut ids: Vec<u64> = self.selection.iter().copied().collect();
-        // stable order: the order they sit in the bag right now
         ids.sort_by_key(|id| self.slot_of(*id).unwrap_or(u32::MAX));
 
+        // anchor: the dragged item when it is part of the selection, else the first one
+        let anchor_id = self
+            .dragging
+            .filter(|d| self.selection.contains(d))
+            .or_else(|| ids.first().copied());
+        let anchor_slot = anchor_id.and_then(|id| self.slot_of(id)).unwrap_or(ids
+            .first()
+            .and_then(|id| self.slot_of(*id))
+            .unwrap_or(start_slot));
+
+        // (target slot, id) with the original spacing preserved
+        let mut targets: Vec<(u32, u64)> = ids
+            .iter()
+            .map(|id| {
+                let offset = self.slot_of(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot);
+                (start_slot.saturating_add(offset).min(self.slots), *id)
+            })
+            .collect();
+        targets.sort_by_key(|(slot, _)| *slot);
+
         let mut next = self.layout.clone();
-        for id in &ids {
+        for (_, id) in &targets {
             if let Some(slot) = next.iter().find(|(_, v)| *v == id).map(|(s, _)| *s) {
                 next.remove(&slot);
             }
         }
 
-        let mut slot = start_slot;
-        for id in ids {
+        for (target, id) in targets {
             let mut carry = id;
-            let mut at = slot;
+            let mut at = target.max(1);
             loop {
                 match next.remove(&at) {
-                    // occupied: the occupant takes the carry forward one slot
                     Some(existing) => {
                         next.insert(at, carry);
                         carry = existing;
@@ -206,7 +225,6 @@ impl Editor {
                     }
                 }
             }
-            slot = if slot < self.slots { slot + 1 } else { 1 };
         }
 
         self.layout = next;
@@ -693,6 +711,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Two items three slots apart must stay three slots apart when dragged to a new spot,
+    /// not collapse into adjacent slots.
+    #[test]
+    fn multi_drag_keeps_the_relative_layout() {
+        let mut e = editor((1..=40u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        // items 5 and 8 sit three slots apart; drag 5 (the anchor) to slot 20
+        e.selection.insert(5);
+        e.selection.insert(8);
+        e.dragging = Some(5);
+        e.move_selection_to(20);
+
+        assert_eq!(e.layout.len(), 40, "no item may be lost");
+        assert_eq!(e.layout.get(&20), Some(&5), "the dragged item lands on the drop slot");
+        assert_eq!(e.layout.get(&23), Some(&8), "the other keeps its 3-slot offset");
+        assert!(!e.layout.values().any(|id| *id == 5 && false));
+    }
+
+    /// Dropping that pair onto occupied slots still displaces, and still keeps the shape.
+    #[test]
+    fn multi_drag_keeps_the_layout_while_displacing() {
+        let mut e = editor((1..=40u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.selection.insert(30);
+        e.selection.insert(33); // three apart, from the far end of the bag
+        e.dragging = Some(30);
+        e.move_selection_to(2); // slots 2 and 5 are occupied
+
+        assert_eq!(e.layout.len(), 40);
+        assert_eq!(e.layout.get(&2), Some(&30));
+        assert_eq!(e.layout.get(&5), Some(&33));
+        // the displaced occupants shifted forward one slot each. Slot 5 held item 4 by the
+        // time the second drop landed there, because the first insert had already pushed
+        // the 2..29 run up by one.
+        assert_eq!(e.layout.get(&3), Some(&2));
+        assert_eq!(e.layout.get(&6), Some(&4));
+    }
+
+    /// A move with no drag in progress (page buttons, move to end) starts the block at the
+    /// requested slot, keeping the spacing from the earliest selected item.
+    #[test]
+    fn page_move_keeps_the_spacing_from_the_first_item() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.selection.insert(2);
+        e.selection.insert(5);
+        e.dragging = None;
+        e.move_selection_to_page(3); // page 3 starts at slot 101
+        assert_eq!(e.layout.get(&101), Some(&2));
+        assert_eq!(e.layout.get(&104), Some(&5));
+        assert_eq!(e.layout.len(), 60);
     }
 
 }
