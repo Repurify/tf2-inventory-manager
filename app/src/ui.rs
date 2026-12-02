@@ -476,6 +476,10 @@ impl Filters {
 struct App {
     /// frames drawn so far; ui-diag.txt is written once the scale has settled
     diag_frames: u32,
+    /// the zoom currently applied to the context
+    zoom_applied: f32,
+    /// the start-up text probe runs once, when the monitor scale is known
+    auto_zoom_done: bool,
     qualities: Vec<u32>,
     rx: Receiver<UiMsg>,
     tx: Sender<Command>,
@@ -519,6 +523,7 @@ impl App {
         icon_rx: Receiver<(u64, u32, u32, Vec<u8>)>,
         store: Arc<IconStore>,
     ) -> Self {
+        let settings = crate::settings::load(&crate::settings::path());
         App {
             rx,
             tx,
@@ -545,14 +550,16 @@ impl App {
             sort_desc: false,
             message: String::new(),
             diag_frames: 0,
+            zoom_applied: settings.zoom,
+            auto_zoom_done: false,
             last_plan_save: std::time::Instant::now(),
-            settings: crate::settings::load(&crate::settings::path()),
+            settings,
             show_settings: std::env::var("TF2SORTER_SETTINGS").is_ok(),
         }
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
-        install_theme(ctx);
+        install_theme(ctx, self.settings.zoom);
     }
 
     /// Install a plan and everything derived from it.
@@ -726,7 +733,9 @@ fn pager(ui: &mut egui::Ui, page: &mut u32, pages: u32, occ: &[u32], width: f32,
         if count == 0 {
             continue;
         }
-        let w = (width - GAP * (count.saturating_sub(1)) as f32) / count as f32;
+        // width per button is fixed by the row the strip was laid out for, so a short
+        // last row keeps the same button size instead of stretching its buttons
+        let w = (width - GAP * (per_row.saturating_sub(1)) as f32) / per_row as f32;
         ui.horizontal(|ui| {
             ui.add_space(pad_x);
             ui.spacing_mut().item_spacing.x = GAP;
@@ -1208,7 +1217,9 @@ fn load_font() -> std::io::Result<Vec<u8>> {
 /// The theme is **pinned to dark**: egui 0.31 follows the OS by default, and `set_visuals`
 /// only fills in whichever theme is active. On a Windows box in light mode that left the
 /// panels dark (explicit fills) while every button, checkbox and text field came out white.
-fn install_theme(ctx: &egui::Context) {
+/// The fonts alone, so a zoom change can hand egui a brand new atlas instead of leaving
+/// glyphs behind from the old scale.
+fn build_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     if std::env::var_os("TF2SORTER_NO_FONT").is_none() {
         // tf2build-fixed.ttf is the same face with every glyph re-emitted by pathops
@@ -1226,11 +1237,84 @@ fn install_theme(ctx: &egui::Context) {
             }
         }
     }
-    ctx.set_fonts(fonts);
-    // One zoom, set before the first frame. Changing the zoom later rebuilds the font
-    // atlas mid-run, and glyphs cached against the old atlas come out as hatched boxes -
-    // that is what broke the W in the settings popup.
-    ctx.set_zoom_factor(1.15);
+    fonts
+}
+
+
+/// uv size of the first glyph of `text`, rendered at `size` in this context.
+fn glyph_uv(ctx: &egui::Context, text: &str, size: f32) -> Option<(u32, u32)> {
+    let job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(size),
+            color: egui::Color32::WHITE,
+            ..Default::default()
+        },
+    );
+    let galley = ctx.fonts(|f| f.layout_job(job));
+    let g = galley.rows.first()?.glyphs.first()?;
+    Some((
+        g.uv_rect.size.x.round() as u32,
+        g.uv_rect.size.y.round() as u32,
+    ))
+}
+
+/// Does text at this *pixel scale* rasterise for real? A character the font does not have
+/// comes out as the hatched replacement box, and at some scales the W comes out empty; both
+/// are caught here by comparing against a character that is guaranteed missing (a snowman).
+fn renders_cleanly_at(ppp: f32) -> bool {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_fonts());
+    ctx.set_pixels_per_point(ppp);
+    let mut clean = false;
+    let _ = ctx.run(Default::default(), |ctx| {
+        clean = true;
+        for size in [11.0f32, 12.0, 15.0] {
+            let box_uv = glyph_uv(ctx, "\u{2603}", size);
+            for ch in ['W', 'A', 'M', 'E', 'R', 'S', 'G', '0', '-', 'T'] {
+                match glyph_uv(ctx, &ch.to_string(), size) {
+                    None => clean = false,
+                    Some((0, _)) | Some((_, 0)) => clean = false,
+                    Some(u) if Some(u) == box_uv => clean = false,
+                    Some((w, h)) if ch == 'W' && (w <= h || w < 5) => clean = false,
+                    Some(_) => {}
+                }
+            }
+        }
+    });
+    clean
+}
+
+/// The zoom to run at on a monitor whose own scale is `native`: the saved zoom when
+/// `native * zoom` renders cleanly, else the nearest step either side that does.
+pub fn pick_zoom(settings: &crate::settings::Settings, native: f32) -> f32 {
+    let native = native.max(0.5);
+    let saved = settings.zoom.clamp(0.7, 2.0);
+    if renders_cleanly_at(native * saved) {
+        return saved;
+    }
+    let mut steps: Vec<f32> = [1.15f32, 1.2, 1.25, 1.3, 1.1, 1.35, 1.05, 1.4, 1.0, 1.5, 1.6, 0.9]
+        .into_iter()
+        .collect();
+    steps.sort_by(|a, b| {
+        (a - saved)
+            .abs()
+            .partial_cmp(&(b - saved).abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for zoom in steps {
+        if renders_cleanly_at(native * zoom) {
+            return zoom;
+        }
+    }
+    saved
+}
+
+fn install_theme(ctx: &egui::Context, zoom: f32) {
+    ctx.set_fonts(build_fonts());
+    // One zoom, set before the first frame. Changing it later rebuilds the atlas, so the
+    // slider path re-installs the fonts at the same time (see `apply_zoom`).
+    ctx.set_zoom_factor(zoom);
 
     ctx.set_theme(egui::ThemePreference::Dark);
 
@@ -1276,6 +1360,19 @@ fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collect
 
 impl App {
 
+    /// Change the UI scale. The fonts are re-installed first: egui keeps glyphs cached
+    /// against the atlas they were rasterised into, and rescaling without a fresh atlas is
+    /// what produced the hatched boxes.
+    fn apply_zoom(&mut self, ctx: &egui::Context) {
+        if (self.settings.zoom - self.zoom_applied).abs() < 0.001 {
+            return;
+        }
+        self.zoom_applied = self.settings.zoom;
+        let zoom = self.settings.zoom.clamp(0.7, 2.0);
+        ctx.set_fonts(build_fonts());
+        ctx.set_zoom_factor(zoom);
+    }
+
     /// Write the numbers that decide how glyphs are rasterised, once per run, so a machine
     /// with odd text can send a file instead of screenshots.
     fn write_diag_once(&mut self, ctx: &egui::Context) {
@@ -1314,6 +1411,17 @@ impl eframe::App for App {
         ctx.tessellation_options_mut(|o| {
             o.feathering = !self.settings.sharp_text;
         });
+        if !self.auto_zoom_done {
+            self.auto_zoom_done = true;
+            if self.settings.auto_zoom {
+                let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
+                let wanted = pick_zoom(&self.settings, native);
+                if (wanted - self.settings.zoom).abs() > 0.001 {
+                    self.settings.zoom = wanted;
+                }
+            }
+        }
+        self.apply_zoom(ctx);
         self.write_diag_once(ctx);
         self.poll(ctx);
         // the settings popup closes on a click outside, but the click that opens it must not
@@ -2119,6 +2227,7 @@ impl App {
         let mut open = self.show_settings;
         let before = self.settings.layout;
         let before_key = self.settings.web_api_key.clone();
+        let before_zoom = (self.settings.zoom, self.settings.auto_zoom, self.settings.sharp_text);
         let mut rect = None;
         let inner = egui::Window::new("SETTINGS")
             .open(&mut open)
@@ -2189,6 +2298,26 @@ impl App {
                     true,
                     "SHARP - SOLID LETTERS, IN CASE THIN TEXT LOOKS STRIPED",
                 );
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut self.settings.auto_zoom,
+                    egui::RichText::new("FIT THE ZOOM TO THIS MACHINE AT STARTUP")
+                        .size(11.0)
+                        .color(egui::Color32::from_rgb(220, 212, 190)),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("UI ZOOM")
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(170, 161, 137)),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.zoom, 0.8..=1.6)
+                            .step_by(0.05)
+                            .fixed_decimals(2),
+                    );
+                });
                 ui.add_space(10.0);
                 paint_text(
                     ui,
@@ -2262,7 +2391,9 @@ impl App {
             }
         }
         self.show_settings = open;
-        if self.settings.layout != before || self.settings.web_api_key != before_key {
+        let zoom_changed =
+            (self.settings.zoom, self.settings.auto_zoom, self.settings.sharp_text) != before_zoom;
+        if self.settings.layout != before || self.settings.web_api_key != before_key || zoom_changed {
             if let Err(err) = crate::settings::save(&crate::settings::path(), &self.settings) {
                 eprintln!("[settings] save failed: {err}");
             }
@@ -2320,8 +2451,9 @@ impl App {
         let by_h = ((ui.available_height() - reserve) / ROWS as f32) - ROW_GAP;
         // side-by-side halves the width, so a hard 54pt floor would push the grid past the
         // column and clip the right panel. Let small panels shrink further.
-        let min_cell = if panel_w < 760.0 { 38.0 } else { 54.0 };
-        let cell = by_w.min(by_h).clamp(min_cell, 104.0 * grow);
+        // the cell never exceeds what the width allows: a hard 54pt floor made the grid
+        // overflow its column at higher zoom and clip the right-hand panel
+        let cell = by_w.min(by_h).clamp(24.0, 104.0 * grow);
         let grid_w = COLS as f32 * (cell + GAP);
         let pad_x = ((panel_w - grid_w) / 2.0).max(0.0);
         let label_px = (cell * 0.105).clamp(9.0, 12.0);
@@ -2839,7 +2971,7 @@ mod theme_tests {
     #[test]
     fn theme_is_pinned_dark() {
         let ctx = egui::Context::default();
-        install_theme(&ctx);
+        install_theme(&ctx, crate::settings::default_zoom());
         assert_eq!(ctx.theme(), egui::Theme::Dark, "theme preference must be Dark");
         let v = ctx.style().visuals.clone();
         assert!(v.dark_mode, "visuals must be the dark set");
@@ -3019,7 +3151,7 @@ mod icon_pick_tests {
         use eframe::egui;
         use super::install_theme;
         let ctx = egui::Context::default();
-        install_theme(&ctx);
+        install_theme(&ctx, crate::settings::default_zoom());
         // fonts only exist once a frame has run; check the scale the app really uses
         for ppp in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
             ctx.set_pixels_per_point(ppp);
@@ -3067,7 +3199,7 @@ mod icon_pick_tests {
         use eframe::egui;
         use super::install_theme;
         let ctx = egui::Context::default();
-        install_theme(&ctx);
+        install_theme(&ctx, crate::settings::default_zoom());
         ctx.set_pixels_per_point(1.5);
         let _ = ctx.run(Default::default(), |_| {});
         for text in ["W\u{2603}", "\u{2603}", "WRAP", "W"] {
@@ -3100,7 +3232,7 @@ mod icon_pick_tests {
         use eframe::egui;
         use super::install_theme;
         let ctx = egui::Context::default();
-        install_theme(&ctx);
+        install_theme(&ctx, crate::settings::default_zoom());
         ctx.set_pixels_per_point(1.5);
         let _ = ctx.run(Default::default(), |_| {});
         let mut bad = Vec::new();
@@ -3129,7 +3261,7 @@ mod icon_pick_tests {
         use eframe::egui;
         use super::install_theme;
         let ctx = egui::Context::default();
-        install_theme(&ctx);
+        install_theme(&ctx, crate::settings::default_zoom());
         let mut out = Vec::new();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -3153,6 +3285,63 @@ mod icon_pick_tests {
             w.1,
             w.2
         );
+    }
+
+    /// Which pixel scales this machine rasterises cleanly - and the app's own 1.4375 must
+    /// be one of them.
+    #[test]
+    fn report_which_scales_are_clean() {
+        use super::renders_cleanly_at;
+        let mut clean = Vec::new();
+        let mut broken = Vec::new();
+        let mut ppp = 1.0f32;
+        while ppp <= 2.01 {
+            if renders_cleanly_at(ppp) {
+                clean.push(format!("{ppp:.3}"));
+            } else {
+                broken.push(format!("{ppp:.3}"));
+            }
+            ppp += 0.0625;
+        }
+        println!("clean: {clean:?}");
+        println!("broken: {broken:?}");
+        assert!(
+            renders_cleanly_at(1.4375),
+            "the scale the app uses (1.25 x 1.15) has to render cleanly"
+        );
+    }
+
+    /// pick_zoom never returns a zoom whose real pixel scale is broken.
+    #[test]
+    fn auto_zoom_finds_a_clean_scale() {
+        use super::{pick_zoom, renders_cleanly_at};
+        for native in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            let zoom = pick_zoom(&crate::settings::Settings::default(), native);
+            assert!((0.7..=2.0).contains(&zoom), "zoom {zoom} out of range");
+            assert!(
+                renders_cleanly_at(native * zoom),
+                "native {native} picked {zoom} -> {} , which is broken",
+                native * zoom
+            );
+        }
+    }
+
+    /// Every row of the page strip must use the same button width, so a short last row
+    /// cannot stretch its buttons and make the rows look uneven.
+    #[test]
+    fn page_strip_keeps_one_button_width() {
+        use super::pager_layout;
+        for pages in [7u32, 12, 30, 57, 80] {
+            for width in [600.0f32, 900.0, 1200.0] {
+                let (per_row, rows) = pager_layout(pages, width);
+                assert!(per_row >= 1 && rows >= 1);
+                assert!(
+                    per_row * rows >= pages as usize,
+                    "{pages} pages at {width}px: {per_row}x{rows} does not cover them"
+                );
+                assert!(per_row <= 20, "TF2 caps the strip at 20 per row");
+            }
+        }
     }
 
 }

@@ -35,10 +35,28 @@ pub struct Settings {
     /// Steam Web API key, used only to resolve custom decal (objector) images. Optional.
     #[serde(default)]
     pub web_api_key: String,
+    /// UI scale. 1.15 is the default; the slider exists because a few machines render thin
+    /// text badly at some scales.
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
+    /// Let the app probe this machine at startup and pick a UI scale whose glyphs rasterise
+    /// properly. Turn off to honour `zoom` exactly.
+    #[serde(default = "default_auto_zoom")]
+    pub auto_zoom: bool,
     /// Turn glyph feathering off. Some drivers sample the font atlas badly and thin text
     /// comes out hatched; sharp glyphs are solid, just slightly harder edged.
     #[serde(default)]
     pub sharp_text: bool,
+}
+
+pub fn default_zoom() -> f32 {
+    1.15
+}
+
+fn default_auto_zoom() -> bool {
+    // off: the app's own scale is the one known to render the W, and the slider is there
+    // for machines where it does not
+    false
 }
 
 fn default_overflow() -> MoveOverflow {
@@ -51,6 +69,8 @@ impl Default for Settings {
             layout: LayoutMode::Tabs,
             overflow: MoveOverflow::StayOnPage,
             web_api_key: String::new(),
+            zoom: default_zoom(),
+            auto_zoom: default_auto_zoom(),
             sharp_text: false,
         }
     }
@@ -99,6 +119,8 @@ mod tests {
                 layout: LayoutMode::SideBySide,
                 overflow: MoveOverflow::Revert,
                 web_api_key: "ABC123".into(),
+                zoom: 1.3,
+                auto_zoom: false,
                 sharp_text: true,
             },
         )
@@ -108,6 +130,8 @@ mod tests {
         assert_eq!(back.overflow, MoveOverflow::Revert);
         assert_eq!(back.web_api_key, "ABC123");
         assert!(back.sharp_text, "the switch round-trips");
+        assert!((back.zoom - 1.3).abs() < 0.001, "the zoom round-trips");
+        assert!(!back.auto_zoom, "the auto switch round-trips");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
