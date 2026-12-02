@@ -333,6 +333,12 @@ impl QualityFilter {
     }
 }
 
+/// Padding inside the filter's search field, and how far the clear cross sits from the
+/// field's right edge (Google keeps it around eight points in).
+const FIELD_INSET_LEFT: i8 = 5;
+const FIELD_INSET_RIGHT: i8 = 14;
+const CROSS_INSET: f32 = 8.0;
+
 /// Quality names by id, in `tf2_enum::Quality` order.
 pub fn quality_label(id: u32) -> &'static str {
     match id {
@@ -481,6 +487,8 @@ impl Filters {
 struct App {
     /// frames drawn so far; ui-diag.txt is written once the scale has settled
     diag_frames: u32,
+    /// frames drawn in screenshot mode; TF_SORTER_SHOT=path asks for one frame's pixels
+    shot_frames: u32,
     /// the zoom currently applied to the context
     zoom_applied: f32,
     /// the start-up text probe runs once, when the monitor scale is known
@@ -555,6 +563,7 @@ impl App {
             sort_desc: false,
             message: String::new(),
             diag_frames: 0,
+            shot_frames: 0,
             zoom_applied: settings.zoom,
             auto_zoom_done: false,
             last_plan_save: std::time::Instant::now(),
@@ -1450,6 +1459,36 @@ font         tf2build-fixed.ttf (embedded, unchanged since v0.2.1)
 impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // dev hook: TF_SORTER_SHOT=<png> renders a few frames, grabs the real framebuffer and
+        // exits. Window-level screen grabs lie about this window (its surface is larger than
+        // the window), so this is the only trustworthy way to measure the UI.
+        if let Some(path) = std::env::var_os("TF_SORTER_SHOT") {
+            self.shot_frames += 1;
+            if self.shot_frames == 30 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            let shot = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(image) = shot {
+                let [w, h] = image.size;
+                let mut rgba = Vec::with_capacity(w * h * 4);
+                for px in &image.pixels {
+                    rgba.extend_from_slice(&[px.r(), px.g(), px.b(), px.a()]);
+                }
+                match image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                    Some(buf) => {
+                        let _ = buf.save(std::path::Path::new(&path));
+                        eprintln!("[shot] {w}x{h} -> {}", std::path::Path::new(&path).display());
+                    }
+                    None => eprintln!("[shot] buffer size mismatch"),
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         // Sharp text = no glyph feathering. Some drivers sample the font atlas badly and
         // thin strokes come out hatched; solid glyphs are the way out.
         ctx.tessellation_options_mut(|o| {
@@ -1577,25 +1616,29 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("FILTER").size(11.0).weak());
-                    // The clear cross sits inside the field, right-aligned, with no button
-                    // chrome: a margin on the right keeps the text clear of it.
-                    let search = ui.add_sized(
-                        [124.0, 20.0],
+                    // No fixed height: a single-line field sizes itself to the galley plus
+                    // these margins, and that is the only way its text ends up visually
+                    // centred - with `add_sized([_, 20.0])` egui drew the text from the top
+                    // of the box and left the slack underneath.
+                    let search = ui.add(
                         egui::TextEdit::singleline(&mut self.filters.text)
                             .hint_text("name")
-                            // asymmetric top/bottom margin nudges the hint down to the
-                            // field's optical centre: egui centres in the inner rect, so
-                            // (top - bottom) / 2 is the shift
+                            .font(egui::FontId::proportional(12.0))
+                            .desired_width(104.0)
                             .margin(egui::Margin {
-                                left: 5,
-                                right: 14,
-                                top: 4,
-                                bottom: 0,
+                                left: FIELD_INSET_LEFT,
+                                right: FIELD_INSET_RIGHT,
+                                top: 3,
+                                bottom: 3,
                             }),
                     );
                     if !self.filters.text.is_empty() {
+                        // `search.rect` is the INNER rect (egui returns `outer - margin`),
+                        // so the frame's right edge is that plus the right margin. Every
+                        // `right() - n` before this left the cross short of the edge.
+                        let frame_right = search.rect.right() + f32::from(FIELD_INSET_RIGHT);
                         let spot = egui::Rect::from_center_size(
-                            egui::pos2(search.rect.right() - 6.0, search.rect.center().y),
+                            egui::pos2(frame_right - CROSS_INSET, search.rect.center().y),
                             egui::vec2(12.0, 14.0),
                         );
                         // `interact`, not `allocate_rect`: allocating would insert an
