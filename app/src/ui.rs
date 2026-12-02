@@ -142,7 +142,7 @@ pub fn run_demo(plan: Plan) -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "TF2 Inventory Manager",
+        &format!("TF2 Inventory Manager v{}", env!("CARGO_PKG_VERSION")),
         options,
         Box::new(move |cc| {
             let mut app = App::new(msg_rx, cmd_tx, req_tx, icon_rx, store.clone());
@@ -169,7 +169,7 @@ pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1500.0, 900.0])
-            .with_title("TF2 Inventory Manager")
+            .with_title(format!("TF2 Inventory Manager v{}", env!("CARGO_PKG_VERSION")))
             .with_icon(app_icon()),
         ..Default::default()
     };
@@ -1225,6 +1225,15 @@ fn install_theme(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
     ctx.set_zoom_factor(1.15);
+    // egui rasterises glyphs at the current pixels_per_point, and ab_glyph's scanline
+    // fill leaves 1px seams inside letters when that scale is a messy fraction (the
+    // "hatched" E/A/M some machines show). Snapping the total scale to a quarter step
+    // keeps the UI the same size but stops the seams.
+    let ppp = ctx.pixels_per_point();
+    let snapped = (ppp * 4.0).round() / 4.0;
+    if snapped > 0.5 && (snapped - ppp).abs() > 0.001 {
+        ctx.set_zoom_factor(1.15 * snapped / ppp);
+    }
     ctx.set_theme(egui::ThemePreference::Dark);
 
     let mut v = egui::Visuals::dark();
@@ -2371,6 +2380,33 @@ impl App {
                                     e.select_only(id);
                                 }
                                 e.dragging = Some(id);
+                            }
+                        }
+                    }
+
+                    // Dragging an item from the plan back onto CURRENT returns it home.
+                    // Only the read-only panel does this, so a drop on the plan still
+                    // means "put it here".
+                    if !editable && drag_source && !hidden_by_dupe_filter {
+                        let pointer_here = ui.input(|i| {
+                            i.pointer
+                                .interact_pos()
+                                .map(|p| rect.contains(p))
+                                .unwrap_or(false)
+                        });
+                        if pointer_here && ui.input(|i| i.pointer.any_released()) {
+                            if let Some(e) = &mut self.editor {
+                                if let Some(id) = e.dragging {
+                                    let mut ids: Vec<u64> = if e.selection.contains(&id) {
+                                        e.selection.iter().copied().collect()
+                                    } else {
+                                        vec![id]
+                                    };
+                                    ids.sort_unstable();
+                                    let n = ids.len();
+                                    e.return_to_live(&ids);
+                                    self.message = format!("returned {n} item(s) to current");
+                                }
                             }
                         }
                     }

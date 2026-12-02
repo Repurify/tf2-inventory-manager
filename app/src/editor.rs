@@ -220,6 +220,38 @@ impl Editor {
         true
     }
 
+
+    /// Drag an item back onto CURRENT: it goes home to its live slot, so the plan stops
+    /// moving it. Whatever was planned for that slot takes over the dragged item's old
+    /// planned slot, which keeps the plan complete.
+    pub fn return_to_live(&mut self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for id in ids {
+            let id = *id;
+            let old = self.slot_of(id);
+            self.layout.retain(|_, v| *v != id);
+            let Some(live) = self
+                .current
+                .iter()
+                .find(|(_, v)| **v == id)
+                .map(|(k, _)| *k)
+            else {
+                continue;
+            };
+            if let Some(occupant) = self.layout.get(&live).copied() {
+                if let Some(slot) = old {
+                    self.layout.insert(slot, occupant);
+                }
+            }
+            self.layout.insert(live, id);
+        }
+        self.selection.clear();
+        self.dragging = None;
+    }
+
     // ---------------------------------------------------------------- undo / redo
 
     fn snapshot(&self) -> Snapshot {
@@ -1168,6 +1200,38 @@ mod tests {
         assert_eq!(e.selection.len(), 3);
         e.toggle(4);
         assert_eq!(e.selection.len(), 2, "clicking it again removes it");
+    }
+
+    /// Dragging an item from the plan back onto CURRENT puts it back where it lives.
+    #[test]
+    fn dropping_back_on_current_returns_the_item_home() {
+        let mut e = editor((1..=6u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.set_empty_plan(true);
+        e.place(2, 20);
+        assert_eq!(e.layout.get(&20), Some(&2));
+        e.return_to_live(&[2]);
+        assert_eq!(e.layout.get(&2), Some(&2), "home again: {:?}", e.layout);
+        assert_eq!(e.layout.get(&20), None);
+    }
+
+    /// In a full copy of the bag, whatever was planned for the live slot takes the slot the
+    /// dragged item just left, so nothing is lost.
+    #[test]
+    fn returning_to_live_keeps_the_occupant_in_the_plan() {
+        let mut e = editor((1..=6u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.place(2, 20); // swaps 2 with whatever sits in 20 (nothing there: items are 1..6)
+        e.place(5, 2); // now slot 2 holds item 5, slot 5 empty
+        assert_eq!(e.layout.get(&2), Some(&5));
+        e.return_to_live(&[2]);
+        assert_eq!(e.layout.get(&2), Some(&2), "item 2 goes home");
+        assert!(
+            e.layout.values().any(|v| *v == 5),
+            "the occupant moved to the slot item 2 vacated: {:?}",
+            e.layout
+        );
+        assert_eq!(e.layout.len(), 6, "nothing lost");
     }
 
 }
