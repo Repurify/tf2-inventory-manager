@@ -1117,6 +1117,27 @@ impl eframe::App for App {
         // the settings popup closes on a click outside, but the click that opens it must not
         // count - so remember the state from before this frame handled any input
         let settings_was_open = self.show_settings;
+        if let Some(e) = &mut self.editor {
+            e.overflow = self.settings.overflow;
+        }
+        // ctrl+z undo, ctrl+y / ctrl+r / ctrl+shift+z redo
+        let (undo, redo) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            let shift = i.modifiers.shift;
+            (
+                cmd && !shift && i.key_pressed(egui::Key::Z),
+                cmd && (i.key_pressed(egui::Key::Y)
+                    || i.key_pressed(egui::Key::R)
+                    || (shift && i.key_pressed(egui::Key::Z))),
+            )
+        });
+        if let Some(e) = &mut self.editor {
+            if undo && e.undo() {
+                self.message = "UNDO".into();
+            } else if redo && e.redo() {
+                self.message = "REDO".into();
+            }
+        }
         // remember the plan a couple of seconds after the last edit, so closing the window
         // (or a crash) never costs a whole rearrangement
         if let Some(e) = &self.editor {
@@ -1380,6 +1401,26 @@ impl eframe::App for App {
                     let dirty = self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
                     let changes = self.editor.as_ref().map(|e| e.change_count()).unwrap_or(0);
 
+                    // undo / redo arrows, right-aligned, TF2 style
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_redo = self.editor.as_ref().map(|e| e.can_redo()).unwrap_or(false);
+                        let can_undo = self.editor.as_ref().map(|e| e.can_undo()).unwrap_or(false);
+                        if arrow_button(ui, true, can_redo, "REDO - CTRL+Y (OR CTRL+R)").clicked() {
+                            if let Some(e) = &mut self.editor {
+                                if e.redo() {
+                                    self.message = "REDO".into();
+                                }
+                            }
+                        }
+                        if arrow_button(ui, false, can_undo, "UNDO - CTRL+Z").clicked() {
+                            if let Some(e) = &mut self.editor {
+                                if e.undo() {
+                                    self.message = "UNDO".into();
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
+                    });
                     let missing = self.editor.as_ref().map(|e| e.unplaced().len()).unwrap_or(0);
                     if missing > 0 && !self.applying {
                         // refuse to apply a plan that does not account for every item
@@ -1495,7 +1536,7 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new(hint).size(10.0).weak());
                         if self.tab == Tab::Planned {
                             ui.add_space(12.0);
-                            self.empty_plan_toggle(ui);
+                            self.clear_plan_button(ui);
                         }
                     }
                 });
@@ -1546,7 +1587,7 @@ impl eframe::App for App {
                                         .color(egui::Color32::from_rgb(170, 161, 137)),
                                     );
                                     ui.add_space(10.0);
-                                    self.empty_plan_toggle(ui);
+                                    self.clear_plan_button(ui);
                                 },
                             );
                             self.backpack(ui, &plan, true, Some(half));
@@ -1630,6 +1671,88 @@ fn paint_text(ui: &mut egui::Ui, text: &str, size: f32, colour: egui::Color32, w
     ui.painter().galley(rect.min, galley, colour);
 }
 
+
+
+/// Chunky TF2-style arrow for undo / redo.
+fn arrow_button(ui: &mut egui::Ui, right: bool, enabled: bool, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), egui::Sense::click());
+    let col = if !enabled {
+        egui::Color32::from_rgb(92, 86, 78)
+    } else if resp.hovered() {
+        egui::Color32::from_rgb(207, 106, 50)
+    } else {
+        egui::Color32::from_rgb(220, 212, 190)
+    };
+    let c = rect.center();
+    let d = if right { 1.0 } else { -1.0 };
+    let p = ui.painter();
+    // chevron
+    p.line_segment(
+        [egui::pos2(c.x - d * 3.0, c.y - 6.0), egui::pos2(c.x + d * 3.5, c.y)],
+        egui::Stroke::new(2.5, col),
+    );
+    p.line_segment(
+        [egui::pos2(c.x + d * 3.5, c.y), egui::pos2(c.x - d * 3.0, c.y + 6.0)],
+        egui::Stroke::new(2.5, col),
+    );
+    // tail
+    p.line_segment(
+        [egui::pos2(c.x - d * 7.0, c.y), egui::pos2(c.x + d * 1.5, c.y)],
+        egui::Stroke::new(2.5, col),
+    );
+    // painted tooltip: widget text mangles wide glyphs in this font
+    resp.on_hover_ui(|ui| {
+        paint_text(
+            ui,
+            tip,
+            11.0,
+            egui::Color32::from_rgb(235, 226, 202),
+            240.0,
+        );
+    })
+}
+
+/// TF2-style radio: painted ring + label, no widget text involved.
+fn labelled_radio<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    value: T,
+    label: &str,
+) -> egui::Response {
+    let text_colour = egui::Color32::from_rgb(220, 212, 190);
+    let d = 14.0;
+    let gap = 6.0;
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_colour);
+    let size = egui::vec2(d + gap + galley.size().x, galley.size().y.max(d));
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let selected = *current == value;
+    let col = if selected {
+        egui::Color32::from_rgb(207, 106, 50)
+    } else if resp.hovered() {
+        egui::Color32::from_rgb(235, 226, 202)
+    } else {
+        egui::Color32::from_rgb(170, 161, 137)
+    };
+    let c = egui::pos2(rect.left() + d * 0.5, rect.center().y);
+    let p = ui.painter();
+    p.circle_stroke(c, d * 0.5 - 1.0, egui::Stroke::new(1.5, col));
+    if selected {
+        p.circle_filled(c, d * 0.5 - 4.0, col);
+    }
+    p.galley(
+        egui::pos2(rect.left() + d + gap, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_colour,
+    );
+    if resp.clicked() {
+        *current = value;
+    }
+    resp
+}
+
 /// TF2-style checkbox: painted box, tick and label - none of it through widget text.
 fn labelled_check(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
     let text_colour = egui::Color32::from_rgb(220, 212, 190);
@@ -1683,21 +1806,26 @@ fn labelled_check(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Res
 
 impl App {
 
-    /// "EMPTY" switch above the planned bag: start from a blank layout so items can be
-    /// dragged in from CURRENT one at a time.
-    fn empty_plan_toggle(&mut self, ui: &mut egui::Ui) {
-        let mut on = self.editor.as_ref().map(|e| e.empty_plan).unwrap_or(false);
-        let before = on;
-        labelled_check(ui, &mut on, "EMPTY");
-        if on != before {
+    /// CLEAR PLAN: an action, not a mode - every click blanks the planned bag again so you
+    /// can start over. Undo (ctrl+z) brings the previous layout straight back.
+    fn clear_plan_button(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add(egui::Button::new(egui::RichText::new("CLEAR PLAN").size(11.0)))
+            .on_hover_ui(|ui| {
+                paint_text(
+                    ui,
+                    "EMPTY THE PLANNED BAG SO ITEMS CAN BE DRAGGED ACROSS FROM CURRENT. CTRL+Z UNDOES IT",
+                    11.0,
+                    egui::Color32::from_rgb(235, 226, 202),
+                    320.0,
+                );
+            })
+            .clicked()
+        {
             if let Some(e) = &mut self.editor {
-                e.set_empty_plan(on);
+                e.clear_plan();
             }
-            self.message = if on {
-                "PLANNED BAG CLEARED - DRAG ITEMS ACROSS FROM CURRENT".into()
-            } else {
-                "PLANNED BAG RESET TO A COPY OF CURRENT".into()
-            };
+            self.message = "PLANNED BAG CLEARED - DRAG ITEMS ACROSS FROM CURRENT".into();
         }
     }
 
@@ -1717,15 +1845,43 @@ impl App {
                         .color(egui::Color32::from_rgb(170, 161, 137)),
                 );
                 ui.add_space(4.0);
-                ui.radio_value(
+                labelled_radio(
+                    ui,
                     &mut self.settings.layout,
                     crate::settings::LayoutMode::Tabs,
                     "TABS - ONE BAG AT A TIME (CURRENT / PLANNED)",
                 );
-                ui.radio_value(
+                labelled_radio(
+                    ui,
                     &mut self.settings.layout,
                     crate::settings::LayoutMode::SideBySide,
                     "SIDE BY SIDE - BOTH BAGS AT ONCE",
+                );
+
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("WHEN A MOVE DOES NOT FIT")
+                        .size(10.0)
+                        .color(egui::Color32::from_rgb(170, 161, 137)),
+                );
+                ui.add_space(4.0);
+                labelled_radio(
+                    ui,
+                    &mut self.settings.overflow,
+                    crate::settings::MoveOverflow::StayOnPage,
+                    "SLIDE THE BLOCK LEFT - IT STAYS ON THE PAGE",
+                );
+                labelled_radio(
+                    ui,
+                    &mut self.settings.overflow,
+                    crate::settings::MoveOverflow::Wrap,
+                    "WRAP ONTO THE NEXT PAGE",
+                );
+                labelled_radio(
+                    ui,
+                    &mut self.settings.overflow,
+                    crate::settings::MoveOverflow::Revert,
+                    "REFUSE THE MOVE - LEAVE EVERYTHING WHERE IT WAS",
                 );
                 ui.add_space(8.0);
                 ui.label(
@@ -1922,10 +2078,13 @@ impl App {
                                 // first anchored the block on the wrong item.
                                 if let Some(id) = e.dragging {
                                     let n = e.selection.len().max(1);
-                                    // dropping a multi-selection moves all of it
+                                    // A multi-selection inserts (keeps its shape); a single
+                                    // item swaps with the cell it lands on. Inserting a
+                                    // single item into a full bag would shift a whole row.
                                     if e.selection.contains(&id) && e.selection.len() > 1 {
                                         e.move_selection_to(pos);
                                     } else {
+                                        e.select_only(id);
                                         e.place(id, pos);
                                     }
                                     // Follow the *drop slot*, not the dragged item: after

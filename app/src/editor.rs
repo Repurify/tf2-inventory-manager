@@ -36,6 +36,17 @@ pub struct Editor {
     /// dragged in. Everything else keeps its current slot, so `diff()` emits only the
     /// moves that were actually made.
     pub empty_plan: bool,
+    /// what to do when a move does not fit where it was dropped
+    pub overflow: crate::settings::MoveOverflow,
+    /// undo/redo: snapshots of `layout` (+ the empty-plan flag) taken before each edit
+    pub(crate) history: Vec<Snapshot>,
+    pub(crate) future: Vec<Snapshot>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    layout: BTreeMap<u32, u64>,
+    empty_plan: bool,
 }
 
 impl Editor {
@@ -56,6 +67,9 @@ impl Editor {
             anchor: None,
             dragging: None,
             empty_plan: false,
+            overflow: crate::settings::MoveOverflow::StayOnPage,
+            history: Vec::new(),
+            future: Vec::new(),
         }
     }
 
@@ -146,6 +160,67 @@ impl Editor {
             .collect();
     }
 
+
+    /// Blank the planned bag again, whether or not it is already in empty mode.
+    pub fn clear_plan(&mut self) {
+        self.checkpoint();
+        self.layout.clear();
+        self.empty_plan = true;
+        self.selection.clear();
+        self.dragging = None;
+    }
+
+    // ---------------------------------------------------------------- undo / redo
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            layout: self.layout.clone(),
+            empty_plan: self.empty_plan,
+        }
+    }
+
+    /// Record the current state before an edit. Clears the redo stack, as any editor does.
+    fn checkpoint(&mut self) {
+        const LIMIT: usize = 100;
+        self.history.push(self.snapshot());
+        if self.history.len() > LIMIT {
+            self.history.remove(0);
+        }
+        self.future.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.history.pop() else {
+            return false;
+        };
+        self.future.push(self.snapshot());
+        self.layout = prev.layout;
+        self.empty_plan = prev.empty_plan;
+        self.selection.clear();
+        self.dragging = None;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.future.pop() else {
+            return false;
+        };
+        self.history.push(self.snapshot());
+        self.layout = next.layout;
+        self.empty_plan = next.empty_plan;
+        self.selection.clear();
+        self.dragging = None;
+        true
+    }
+
     // ------------------------------------------------------------------- moves
 
     /// Start from a blank bag, or go back to a copy of the current one.
@@ -157,6 +232,7 @@ impl Editor {
         if empty == self.empty_plan {
             return;
         }
+        self.checkpoint();
         self.empty_plan = empty;
         self.selection.clear();
         self.dragging = None;
@@ -182,38 +258,13 @@ impl Editor {
             .collect()
     }
 
-    /// Keep the bag honest when the user drops onto a slot that a not-yet-placed item still
-    /// occupies: that item takes the dragged item's old spot, so it stays in the plan
-    /// instead of being silently overwritten by the apply.
-    fn make_room(&mut self, id: u64, slot: u32) {
-        if !self.empty_plan {
-            return;
-        }
-        let Some(occupant) = self.current.get(&slot).copied() else { return };
-        if occupant == id || self.layout.values().any(|v| *v == occupant) {
-            return;
-        }
-        // where the dragged item came from: its planned slot, else its current slot
-        let fallback = self
-            .layout
-            .iter()
-            .find(|(_, v)| **v == id)
-            .map(|(s, _)| *s)
-            .or_else(|| self.current.iter().find(|(_, v)| **v == id).map(|(s, _)| *s));
-        let target = fallback
-            .filter(|s| s != &slot && self.current.get(s) == Some(&id))
-            .or_else(|| self.free_slots().into_iter().next());
-        if let Some(target) = target {
-            self.layout.insert(target, occupant);
-        }
-    }
 
     /// Place `id` at `slot`, swapping with whatever is there.
     pub fn place(&mut self, id: u64, slot: u32) {
+        self.checkpoint();
         if slot == 0 || slot > self.slots {
             return;
         }
-        self.make_room(id, slot);
         let from = self.slot_of(id);
         let occupant = self.layout.get(&slot).copied();
         match (from, occupant) {
@@ -241,6 +292,7 @@ impl Editor {
     /// The anchor is the item under the cursor (`dragging`); for moves with no drag, such as
     /// "move to page", it is the selected item that currently sits earliest in the bag.
     pub fn move_selection_to(&mut self, start_slot: u32) {
+        self.checkpoint();
         if self.selection.is_empty() || start_slot == 0 || start_slot > self.slots {
             return;
         }
@@ -258,12 +310,47 @@ impl Editor {
             .and_then(|id| self.slot_of(*id))
             .unwrap_or(start_slot));
 
+        // Where the block would end if it started at `start_slot`, then let the overflow
+        // setting decide what happens when that does not fit.
+        let span = ids
+            .iter()
+            .map(|id| self.slot_of(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot))
+            .max()
+            .unwrap_or(0);
+        let mut start_slot = start_slot;
+        let page_first = (start_slot.saturating_sub(1) / SLOTS_PER_PAGE) * SLOTS_PER_PAGE + 1;
+        let page_last = page_first + SLOTS_PER_PAGE - 1;
+        match self.overflow {
+            crate::settings::MoveOverflow::StayOnPage => {
+                // slide the whole block left so it ends on the page it was dropped on
+                if start_slot + span > page_last {
+                    start_slot = page_last.saturating_sub(span).max(page_first);
+                }
+            }
+            crate::settings::MoveOverflow::Revert => {
+                // does not fit before the end of the bag: leave everything alone
+                if start_slot + span > self.slots {
+                    return;
+                }
+            }
+            crate::settings::MoveOverflow::Wrap => {}
+        }
+        if start_slot == 0 {
+            return;
+        }
+
         // (target slot, id) with the original spacing preserved
         let mut targets: Vec<(u32, u64)> = ids
             .iter()
             .map(|id| {
                 let offset = self.slot_of(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot);
-                (start_slot.saturating_add(offset).min(self.slots), *id)
+                let raw = start_slot.saturating_add(offset);
+                let slot = match self.overflow {
+                    // wrapping means the last page continues at slot 1
+                    crate::settings::MoveOverflow::Wrap => ((raw - 1) % self.slots) + 1,
+                    _ => raw.min(self.slots),
+                };
+                (slot, *id)
             })
             .collect();
         targets.sort_by_key(|(slot, _)| *slot);
@@ -276,7 +363,6 @@ impl Editor {
         }
 
         for (target, id) in targets {
-            self.make_room(id, target);
             let mut carry = id;
             let mut at = target.max(1);
             loop {
@@ -299,6 +385,7 @@ impl Editor {
 
     /// Pull every item forward so the bag has no gaps.
     pub fn compact(&mut self) -> usize {
+        self.checkpoint();
         let mut ids: Vec<(u32, u64)> = self.layout.iter().map(|(s, i)| (*s, *i)).collect();
         ids.sort_by_key(|(slot, _)| *slot);
         self.layout.clear();
@@ -310,6 +397,7 @@ impl Editor {
 
     /// Sort the whole planned bag in place (fills slots 1..n).
     pub fn sort_all(&mut self, keys: &[SortKey], descending: bool) {
+        self.checkpoint();
         let mut ids: Vec<u64> = self.layout.values().copied().collect();
         if ids.len() < 2 {
             return;
@@ -372,6 +460,7 @@ impl Editor {
 
     /// Reorder the selection *within the slots it already occupies*.
     pub fn sort_selection(&mut self, keys: &[SortKey], descending: bool) {
+        self.checkpoint();
         let mut ids: Vec<u64> = self.selection.iter().copied().collect();
         if ids.len() < 2 {
             return;
@@ -409,6 +498,7 @@ impl Editor {
     /// name order. Duplicates that are craftable *and* tradeable go to the front.
     /// The copy kept in the collection prefers uncraftable, then untradeable.
     pub fn dedupe_unique_weapons(&mut self) -> DedupeReport {
+        self.checkpoint();
         // group by defindex among Unique weapons
         let mut groups: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
         for item in self.items.values() {
@@ -501,7 +591,8 @@ impl Editor {
     /// Moves required to turn the real backpack into the planned one.
     pub fn diff(&self) -> Vec<crate::planner::Move> {
         let mut out = Vec::new();
-        for (slot, id) in &self.layout {
+        let desired = self.desired();
+        for (slot, id) in &desired {
             if self.current.get(slot) != Some(id) {
                 out.push(crate::planner::Move { item: *id, to: *slot });
             }
@@ -513,7 +604,34 @@ impl Editor {
 
     /// Target map for the planner, plus a check that every item is accounted for.
     pub fn desired(&self) -> BTreeMap<u32, u64> {
-        self.layout.clone()
+        let mut d = self.layout.clone();
+        if !self.empty_plan {
+            return d;
+        }
+        // Everything that was never dragged in still has to live somewhere, or the apply
+        // would delete it. They fill the free slots in their current order, so dropping an
+        // item onto a slot someone else is using only disturbs the plan on Apply - the
+        // editor shows exactly the one item that was moved.
+        let placed: BTreeSet<u64> = d.values().copied().collect();
+        // keep everyone who was never dragged in at their own slot when it is still free,
+        // so an untouched empty plan produces no moves at all
+        let mut homeless: Vec<u64> = Vec::new();
+        for (slot, id) in &self.current {
+            if placed.contains(id) {
+                continue;
+            }
+            if d.contains_key(slot) {
+                homeless.push(*id);
+            } else {
+                d.insert(*slot, *id);
+            }
+        }
+        // the few whose slot got taken by a dropped item move to the first free slots
+        let free_slots: Vec<u32> = (1..=self.slots).filter(|s| !d.contains_key(s)).collect();
+        for (id, slot) in homeless.into_iter().zip(free_slots) {
+            d.insert(slot, id);
+        }
+        d
     }
 }
 
@@ -565,6 +683,9 @@ mod tests {
             anchor: None,
             dragging: None,
             empty_plan: false,
+            overflow: crate::settings::MoveOverflow::StayOnPage,
+            history: Vec::new(),
+            future: Vec::new(),
         }
     }
 
@@ -715,6 +836,7 @@ mod tests {
     fn multi_drop_at_page_edge_spills_to_next_page() {
         let mut e = editor((1..=50u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
         e.slots = 300;
+        e.overflow = crate::settings::MoveOverflow::Wrap; // this test is about spilling
 
         for id in 46..=50u64 {
             e.selection.insert(id);
@@ -853,8 +975,8 @@ mod tests {
         assert_eq!(moves[0].to, 20);
     }
 
-    /// Dropping onto a slot that a not-yet-placed item still holds must keep that item in
-    /// the plan - otherwise the apply would overwrite it.
+    /// Dropping onto a slot that a not-yet-placed item still holds must move only the
+    /// dragged item in the editor, and still keep the occupant in the plan (homed at apply).
     #[test]
     fn dropping_onto_a_held_slot_keeps_the_occupant() {
         let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
@@ -863,12 +985,12 @@ mod tests {
         e.set_empty_plan(true);
         e.place(5, 9);
         assert_eq!(e.layout.get(&9), Some(&5), "the dragged item takes the slot");
+        assert_eq!(e.layout.len(), 1, "only the dragged item moves in the editor");
+        let desired = e.desired();
         assert!(
-            e.layout.values().any(|v| *v == 9),
-            "the previous occupant must still be in the plan: {:?}",
-            e.layout
+            desired.values().any(|v| *v == 9),
+            "the occupant is still homed somewhere at apply time: {desired:?}"
         );
-        assert_eq!(e.layout.len(), 2, "a swap is two entries: the dragged item and the displaced one");
     }
 
     /// Turning it back off restores the copy of the live bag.
@@ -881,6 +1003,87 @@ mod tests {
         assert!(e.layout.is_empty());
         e.set_empty_plan(false);
         assert_eq!(e.layout, copy);
+    }
+
+    /// 12 items dropped on the last slot of a page: the block slides left so it stays on
+    /// that page instead of cascading onto the next one.
+    #[test]
+    fn twelve_items_dropped_on_the_last_slot_stay_on_the_page() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.overflow = crate::settings::MoveOverflow::StayOnPage;
+        e.selection = (1..=12).collect();
+        e.dragging = Some(1);
+        e.move_selection_to(50);
+        assert_eq!(e.layout.get(&39), Some(&1), "the block starts 11 slots earlier");
+        assert_eq!(e.layout.get(&50), Some(&12), "and ends on the drop slot");
+        assert_eq!(e.layout.len(), 60, "nothing lost");
+        // the twelve items that used to sit on 39..50 were pushed twelve slots forward
+        assert_eq!(e.layout.get(&51), Some(&39), "the old occupants shifted, not vanished");
+    }
+
+    /// Wrap mode keeps the old behaviour: the block continues on the next page.
+    #[test]
+    fn wrap_mode_spills_onto_the_next_page() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.overflow = crate::settings::MoveOverflow::Wrap;
+        e.selection = (1..=12).collect();
+        e.dragging = Some(1);
+        e.move_selection_to(50);
+        assert_eq!(e.layout.get(&50), Some(&1));
+        assert_eq!(e.layout.get(&55), Some(&6), "six on page 1...");
+        assert_eq!(e.layout.get(&56), Some(&7), "...the rest on page 2");
+        assert_eq!(e.layout.len(), 60);
+    }
+
+    /// Revert mode: a move that cannot fit leaves the bag exactly as it was.
+    #[test]
+    fn revert_mode_refuses_a_move_that_does_not_fit() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.overflow = crate::settings::MoveOverflow::Revert;
+        e.selection = (1..=12).collect();
+        e.dragging = Some(1);
+        let before = e.layout.clone();
+        e.move_selection_to(295); // 295 + 11 > 300
+        assert_eq!(e.layout, before, "a refused move must not touch the layout");
+    }
+
+    #[test]
+    fn undo_and_redo_walk_the_edits() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.place(1, 20);
+        assert_eq!(e.layout.get(&20), Some(&1));
+        assert!(e.undo(), "the move must be undoable");
+        assert_eq!(e.layout.get(&1), Some(&1), "item 1 is back where it started");
+        assert_eq!(e.layout.get(&20), None);
+        assert!(e.redo(), "and redoable");
+        assert_eq!(e.layout.get(&20), Some(&1));
+    }
+
+    #[test]
+    fn a_new_edit_clears_the_redo_stack() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.place(1, 20);
+        e.undo();
+        assert!(e.can_redo());
+        e.place(2, 25); // a fresh edit
+        assert!(!e.can_redo(), "redo history is dropped once you edit again");
+    }
+
+    /// CLEAR PLAN is undoable - the whole point of having it on a button you can spam.
+    #[test]
+    fn clear_plan_can_be_undone() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        let before = e.layout.clone();
+        e.clear_plan();
+        assert!(e.layout.is_empty() && e.empty_plan);
+        assert!(e.undo());
+        assert_eq!(e.layout, before, "ctrl+z restores the cleared layout");
     }
 
 }

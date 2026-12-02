@@ -16,14 +16,34 @@ pub enum LayoutMode {
     SideBySide,
 }
 
+/// What to do when a multi-item move does not fit from the drop point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MoveOverflow {
+    /// shift the whole block left so it ends on the page you dropped it on
+    StayOnPage,
+    /// let it spill onto the following pages, wrapping at the end of the bag
+    Wrap,
+    /// refuse the move and leave everything where it was
+    Revert,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub layout: LayoutMode,
+    #[serde(default = "default_overflow")]
+    pub overflow: MoveOverflow,
+}
+
+fn default_overflow() -> MoveOverflow {
+    MoveOverflow::StayOnPage
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { layout: LayoutMode::Tabs }
+        Self {
+            layout: LayoutMode::Tabs,
+            overflow: MoveOverflow::StayOnPage,
+        }
     }
 }
 
@@ -64,8 +84,17 @@ mod tests {
         // no file yet
         assert_eq!(load(&path).layout, LayoutMode::Tabs);
 
-        save(&path, &Settings { layout: LayoutMode::SideBySide }).unwrap();
-        assert_eq!(load(&path).layout, LayoutMode::SideBySide);
+        save(
+            &path,
+            &Settings {
+                layout: LayoutMode::SideBySide,
+                overflow: MoveOverflow::Revert,
+            },
+        )
+        .unwrap();
+        let back = load(&path);
+        assert_eq!(back.layout, LayoutMode::SideBySide);
+        assert_eq!(back.overflow, MoveOverflow::Revert);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
