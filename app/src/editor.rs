@@ -425,10 +425,12 @@ impl Editor {
             .dragging
             .filter(|d| self.selection.contains(d))
             .or_else(|| ids.first().copied());
-        let anchor_slot = anchor_id.and_then(|id| self.slot_of(id)).unwrap_or(ids
-            .first()
-            .and_then(|id| self.source_slot(*id))
-            .unwrap_or(start_slot));
+        // `source_slot`, not `slot_of`: in an empty plan the dragged item has no planned
+        // slot yet, and anchoring on the top-left item instead slid the whole block.
+        let anchor_slot = anchor_id
+            .and_then(|id| self.source_slot(id))
+            .or_else(|| ids.first().and_then(|id| self.source_slot(*id)))
+            .unwrap_or(start_slot);
 
         // Where the block would end if it started at `start_slot`, then let the overflow
         // setting decide what happens when that does not fit.
@@ -439,16 +441,23 @@ impl Editor {
             .enumerate()
             .map(|(i, id)| (*id, i as u32))
             .collect();
-        let offset_of = |e: &Self, id: u64| -> u32 {
+        // Signed: the anchor is the item under the cursor, so items above it have a
+        // negative offset. Clamping those to zero is what used to flatten a group into
+        // "one space between" when the grabbed item was not the top-left one.
+        let offset_of = |e: &Self, id: u64| -> i64 {
             if e.remember_layout {
-                e.source_slot(id)
-                    .unwrap_or(anchor_slot)
-                    .saturating_sub(anchor_slot)
+                let src = e.source_slot(id).unwrap_or(anchor_slot) as i64;
+                src - anchor_slot as i64
             } else {
-                rank.get(&id).copied().unwrap_or(0)
+                rank.get(&id).copied().unwrap_or(0) as i64
             }
         };
-        let span = ids.iter().map(|id| offset_of(self, *id)).max().unwrap_or(0);
+        let span = ids
+            .iter()
+            .map(|id| offset_of(self, *id).max(0) as u32)
+            .max()
+            .unwrap_or(0);
+        let span = span.saturating_add(0);
         let mut start_slot = start_slot;
         let page_first = (start_slot.saturating_sub(1) / SLOTS_PER_PAGE) * SLOTS_PER_PAGE + 1;
         let page_last = page_first + SLOTS_PER_PAGE - 1;
@@ -476,7 +485,7 @@ impl Editor {
             .iter()
             .map(|id| {
                 let offset = offset_of(self, *id);
-                let raw = start_slot.saturating_add(offset);
+                let raw = (start_slot as i64 + offset).max(1) as u32;
                 let slot = match self.overflow {
                     // wrapping means the last page continues at slot 1
                     crate::settings::MoveOverflow::Wrap => ((raw - 1) % self.slots) + 1,
@@ -1357,6 +1366,24 @@ mod tests {
         for (i, id) in [1u64, 2, 3, 4, 5, 46, 47].iter().enumerate() {
             let slot = 51 + i as u32;
             assert_eq!(e.layout.get(&slot), Some(id), "packed at {slot}: {:?}", e.layout);
+        }
+        assert_eq!(e.layout.len(), 7);
+    }
+
+    /// Grabbing the SECOND half of a scattered group must still keep the whole shape:
+    /// the anchor follows the cursor and the items above it go above the drop slot.
+    #[test]
+    fn grabbing_a_lower_item_keeps_the_shape() {
+        let mut e = editor((1..=60u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.set_empty_plan(true);
+        e.selection = [1u64, 2, 3, 4, 5, 46, 47].into_iter().collect();
+        // grab the item in the last row, drop it on slot 71
+        e.dragging = Some(46);
+        e.move_selection_to(71);
+        // 46 lands on 71, so 1..5 sit 45 slots earlier: 26..30, and 47 on 72
+        for (id, want) in [(1u64, 26u32), (2, 27), (3, 28), (4, 29), (5, 30), (46, 71), (47, 72)] {
+            assert_eq!(e.layout.get(&want), Some(&id), "id {id} at {want}: {:?}", e.layout);
         }
         assert_eq!(e.layout.len(), 7);
     }
