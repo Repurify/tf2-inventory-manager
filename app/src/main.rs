@@ -721,7 +721,41 @@ fn cmd_icon(defindex: u32) -> Result<()> {
     Ok(())
 }
 
+/// Hide the console window the GUI build would otherwise drag around.
+///
+/// The binary is a console-subsystem exe so the CLI keeps working (stdout is inherited).
+/// That means double-clicking it also opens a second window, and *closing that window
+/// terminates the process* - which is exactly what happened to a user mid-inventory.
+/// Hiding it at startup leaves the handles intact (CLI output still works when the app is
+/// started from a terminal) but removes the trap.
+#[cfg(windows)]
+fn hide_console_window_if_gui() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleWindow() -> isize;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    }
+    const SW_HIDE: i32 = 0;
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if hwnd != 0 {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_console_window_if_gui() {}
+
 fn main() {
+    // only when the window is what was asked for - `status`, `backup`, ... keep their console
+    let wants_gui = std::env::args().nth(1).map(|a| a == "gui").unwrap_or(true);
+    if wants_gui {
+        hide_console_window_if_gui();
+    }
     if let Err(err) = run() {
         eprintln!("error: {err:#}");
         std::process::exit(1);
