@@ -31,6 +31,29 @@ pub struct ItemDef {
     pub used_by_classes: Vec<String>,
     pub capabilities: Vec<String>,
     pub prefabs: Vec<String>,
+    /// warpaint items carry `static_attrs.paintkit_proto_def_index`; the id indexes the
+    /// paintkit table the GC ships in its schema overview (see `paintkit_name`).
+    pub paintkit: Option<u32>,
+}
+
+
+/// `paintkit_proto_def_index` -> warpaint name.
+///
+/// Valve does not ship this anywhere in the game files: `items_game.txt` has no
+/// `paint_kits` block and `tf_english.txt` has no paintkit tokens (verified against this
+/// install and against SteamTracking/GameTracking-TF2). The mapping comes from the
+/// schema overview payload (`paintkits`), mirrored as a static table in
+/// `assets/paintkits.json`, so "Paintkit 391" can be shown as "Smissmas Sweater".
+fn paintkit_name(id: u32) -> Option<&'static str> {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<String, String>> =
+        std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        serde_json::from_str::<std::collections::HashMap<String, String>>(include_str!(
+            "../assets/paintkits.json"
+        ))
+        .unwrap_or_default()
+    });
+    table.get(&id.to_string()).map(|s| s.as_str())
 }
 
 impl ItemDef {
@@ -220,6 +243,13 @@ impl Schema {
     /// items_game carry no `item_name` at all, and returning the numeric key for
     /// them is what made page 3 and page 10 show "#<defindex>".
     pub fn display(&self, def: &ItemDef) -> String {
+        // warpaints: items_game only knows "Paintkit 391"; the name lives in the
+        // paintkit table and in game reads "<kit> War Paint".
+        if let Some(id) = def.paintkit {
+            if let Some(kit) = paintkit_name(id) {
+                return format!("{kit} War Paint");
+            }
+        }
         // items_game's `name` is a literal display name whenever it is not a
         // localisation key — that is where "The Sandman" / "The Force-a-Nature"
         // come from. Token-shaped strings fall through to item_name.
@@ -406,6 +436,11 @@ fn apply_fields(def: &mut ItemDef, raw: &Obj) {
     }
     if let Some(v) = vdf::get_str(raw, "image_inventory") {
         def.image_inventory = v.to_string();
+    }
+    if let Some(attrs) = vdf::get_obj(raw, "static_attrs") {
+        if let Some(v) = vdf::get_str(attrs, "paintkit_proto_def_index") {
+            def.paintkit = v.trim().parse::<u32>().ok();
+        }
     }
     if let Some(classes) = vdf::get_obj(raw, "used_by_classes") {
         for (class, value) in classes {

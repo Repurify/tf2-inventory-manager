@@ -89,3 +89,20 @@ defindexes) land in "Unsorted" purely because `items_game.txt` has no entry for 
 - Per-item: the GC's SO cache (`CSOEconItem`), parsed in `app/src/inventory.rs`.
 - Attributes: resolved by **name** from the schema's `attributes` table at runtime
   (`schema.attr("cannot trade")`), plus the documented constants above — never guessed.
+
+## War paint names (`assets/paintkits.json`)
+
+`paintkit_proto_def_index` -> war paint name. This mapping is **not in the game files**:
+verified against this install *and* SteamTracking/GameTracking-TF2 that `items_game.txt`
+has no `paint_kits` block (only "Paintkit 391"-style stub names inside collections) and
+`tf_english.txt` has no paintkit tokens. It is shipped to the client in the schema
+overview payload (`paintkits`), which needs a Web API key or a GC session.
+
+The bundled table is the community mirror from
+`glencoco1337/node-tf2-static-schema` (`static/paint-kits.json`, 525 entries), so
+"Paintkit 391" displays as "Smissmas Sweater War Paint".
+
+War paints still have **no backpack icon**: the tool defs carry no `image_inventory`, and
+the swatch is rendered by the game from `scripts/items/paintkits_master.txt`, whose keys
+are internal kit names ("concealedkiller_pistol_redrockroscoe") with no public link to the
+numeric ids. Nothing is invented here - the cells fall back to the empty-slot look.
