@@ -38,8 +38,43 @@ const DEFAULT_DLL: &str =
     "C:/Program Files (x86)/Steam/steamapps/common/Team Fortress 2/bin/x64/steam_api64.dll";
 const BACKUP_DIR: &str = "backups";
 
+
+/// Steam is very often not on C:. Probe every drive for the usual library layouts and use
+/// the first `steam_api64.dll` that exists; `STEAM_API_DLL` still wins over all of this.
+/// Cached, because the icon code asks for the game folder on every request.
+fn find_steam_api_dll() -> Option<std::path::PathBuf> {
+    static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            for drive in 'C'..='Z' {
+                for prefix in [
+                    "Steam",
+                    "SteamLibrary",
+                    "Program Files (x86)/Steam",
+                    "Program Files/Steam",
+                    "Games/Steam",
+                ] {
+                    candidates.push(
+                        format!(
+                            "{drive}:/{prefix}/steamapps/common/Team Fortress 2/bin/x64/steam_api64.dll"
+                        )
+                        .into(),
+                    );
+                }
+            }
+            candidates.into_iter().find(|p| p.exists())
+        })
+        .clone()
+}
+
 pub fn dll_path() -> String {
-    std::env::var("STEAM_API_DLL").unwrap_or_else(|_| DEFAULT_DLL.to_string())
+    std::env::var("STEAM_API_DLL").unwrap_or_else(|_| {
+        if let Some(found) = find_steam_api_dll() {
+            return found.display().to_string();
+        }
+        DEFAULT_DLL.to_string()
+    })
 }
 
 fn open_session() -> Result<Session> {

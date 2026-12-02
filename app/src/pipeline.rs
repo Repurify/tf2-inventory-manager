@@ -9,7 +9,7 @@ use crate::rules::{self, Kind};
 use crate::schema::Schema;
 use crate::session::Session;
 use std::collections::HashMap;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 
 pub const SLOTS_PER_PAGE: u32 = 50;
@@ -113,12 +113,26 @@ fn apply_localization(schema: &mut Schema) {
 /// icon and name checks still work while the GC is unreachable.
 pub fn load_cached_schema() -> Result<Schema> {
     let cache = std::path::Path::new("cache/items_game.txt");
+    if !cache.exists() {
+        // Fresh clone or a standalone exe: fetch the game's own schema once and cache it.
+        // Valve's media.steampowered.com copy is gone (404); this is SteamDatabase's mirror
+        // of the same file, and it is written to cache/ so later runs are offline.
+        eprintln!("[schema] no cache/items_game.txt, fetching the schema once");
+        let mut schema = Schema::load_or_download(cache, SCHEMA_MIRROR)
+            .context("fetching items_game.txt (no local cache)")?;
+        apply_localization(&mut schema);
+        return Ok(schema);
+    }
     let text = std::fs::read_to_string(cache)
         .map_err(|e| anyhow::anyhow!("reading {}: {e}", cache.display()))?;
     let mut schema = Schema::from_text(&text)?;
     apply_localization(&mut schema);
     Ok(schema)
 }
+
+/// Only used when there is no local cache. SteamDatabase mirrors the file Valve ships.
+const SCHEMA_MIRROR: &str =
+    "https://raw.githubusercontent.com/SteamDatabase/GameTracking-TF2/master/tf/scripts/items/items_game.txt";
 
 pub fn load_schema(session: &Session) -> Result<Schema> {
     let url = session
