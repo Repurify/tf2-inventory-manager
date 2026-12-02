@@ -945,6 +945,11 @@ fn app_icon() -> egui::IconData {
 /// The UI typeface, looked up from the repo root or from `app/` (where `cargo run` starts).
 /// Falls back to egui's own font when `assets/` is absent.
 fn load_font() -> std::io::Result<Vec<u8>> {
+    // embedded first: a standalone exe then needs no assets/ folder at all
+    const EMBEDDED: &[u8] = include_bytes!("../../assets/tf2build-fixed.ttf");
+    if !EMBEDDED.is_empty() {
+        return Ok(EMBEDDED.to_vec());
+    }
     let mut last = None;
     for root in ["assets", "../assets"] {
         for name in ["tf2build-fixed.ttf", "tf2build-clean.ttf", "tf2build.ttf"] {
