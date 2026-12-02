@@ -48,11 +48,30 @@ pub struct ItemView {
     /// are Unique but their border follows the grade, not the quality. Decorated weapons
     /// take their grade the same way, from the paintkit they carry.
     pub grade: Option<String>,
+    /// the strange rank name at this kill count ("Hale's Own"), when it is a strange weapon
+    pub strange_rank: Option<String>,
     /// paintkit id from attribute 834, for decorated weapons
     pub paintkit: Option<u32>,
+    /// wear bucket of a war paint ("Factory New" ... "Battle Scarred")
+    pub wear: String,
     /// custom decal id (Conscientious Objector, Flair): attributes 152 + 227 hold the two
     /// halves of the UGC file id
     pub decal: Option<u64>,
+}
+
+/// The wear name a decorated weapon shows in game.
+pub fn wear_name(item: &crate::inventory::Item) -> String {
+    let Some(bits) = item.attributes.iter().find(|(a, _)| *a == 835).map(|(_, v)| *v) else {
+        return String::new();
+    };
+    match wear_bucket(bits) {
+        1 => "Factory New",
+        2 => "Minimal Wear",
+        3 => "Field-Tested",
+        4 => "Well-Worn",
+        _ => "Battle Scarred",
+    }
+    .to_string()
 }
 
 /// TF2 wear goes Factory New .. Battle Scarred; scrap.tf numbers them 1..5.
@@ -295,6 +314,14 @@ pub fn build(session: &mut Session) -> Result<Plan> {
                         }
                         patched += 1;
                     }
+                    // Steam's tags win for trade/market: its community page is what the
+                    // game and the user see ("Tradable, Not Marketable" on a plain weapon)
+                    if let Some(v) = e.tradable {
+                        c.tradable = v;
+                    }
+                    if let Some(v) = e.marketable {
+                        c.marketable = v;
+                    }
                     if !e.icon_url.is_empty() {
                         // kept for every item: the UI falls back to it when the
                         // VPK has no texture for this def (e.g. Mad Milk)
@@ -455,6 +482,14 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             tradable: c.tradable,
             marketable: c.marketable,
             info: info_lines(&schema, c.item, &attrs, c.def),
+            wear: wear_name(c.item),
+            strange_rank: (c.item.quality == crate::rules::QUALITY_STRANGE)
+                .then(|| {
+                    crate::rules::attr_value(c.item, attrs.kill_eater)
+                        .map(|k| schema.strange_rank(k))
+                        .unwrap_or(None)
+                })
+                .flatten(),
             uses: c.item.quantity,
             icon: if warpaint_def.is_some() {
                 String::new() // no VPK texture for a painted weapon
@@ -1100,11 +1135,11 @@ mod info_tests {
         println!("tool: craftable={} tradable={} marketable={}", c.craftable, c.tradable, c.marketable);
         assert!(!c.craftable, "Soul Gargoyle has no recipe");
 
-        for d in [5021u32, 5022, 5888, 5978, 5781, 115, 261, 167] {
+        for d in [30397u32, 31553, 5021, 5013, 115, 167, 5888, 5978] {
             if let Some(def) = schema.get(d) {
                 println!(
-                    "def {d}: craft_class={:?} craft_material={:?} class={:?}",
-                    def.craft_class, def.craft_material_type, def.item_class
+                    "def {d}: class={:?} prefabs={:?}",
+                    def.item_class, def.prefabs
                 );
             }
         }
@@ -1161,6 +1196,18 @@ mod info_tests {
         if let Some(d) = schema.get(5021) {
             println!("5021 = {:?}", schema.display(d));
             assert_eq!(schema.display(d), "Mann Co. Supply Crate Key");
+        }
+    }
+
+    /// 13,656 kills is past the last step in item_levels.KillEaterRank, so Hale's Own.
+    #[test]
+    fn strange_ranks_match_the_game_table() {
+        let Ok(schema) = load_cached_schema() else { return };
+        println!("steps: {:?}", schema.kill_eater_ranks);
+        for (kills, want) in [(0u32, "Strange"), (12, "Unremarkable"), (300, "Spectacularly Lethal"), (13656, "Hale's Own")] {
+            let got = schema.strange_rank(kills).unwrap_or_default();
+            println!("{kills} -> {got}");
+            assert_eq!(got, want);
         }
     }
 

@@ -829,6 +829,8 @@ mod tests {
             icon_url_alt: String::new(),
             desc: String::new(),
             grade: None,
+            strange_rank: None,
+            wear: String::new(),
         }
     }
 

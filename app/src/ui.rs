@@ -805,6 +805,19 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
         Some(g) => crate::schema::grade_name(g)
             .map(|name| format!("{name} GRADE"))
             .unwrap_or_else(|| quality_label(it.quality).to_uppercase()),
+        // a decorated weapon shows its grade or wear, never the word "DECORATED"
+        None if it.quality == crate::rules::QUALITY_DECORATED => it
+            .grade
+            .as_deref()
+            .and_then(crate::schema::grade_name)
+            .map(|g| g.to_uppercase())
+            .unwrap_or_else(|| it.wear.to_uppercase()),
+        // a strange weapon is named for its rank: Unremarkable, Gore-Spattered, Hale's Own
+        None if it.quality == crate::rules::QUALITY_STRANGE => it
+            .strange_rank
+            .as_deref()
+            .map(|r| r.to_uppercase())
+            .unwrap_or_else(|| quality_label(it.quality).to_uppercase()),
         None => quality_label(it.quality).to_uppercase(),
     };
     // A skin replaces the item name in the cell, so the weapon type belongs here.
@@ -3019,6 +3032,8 @@ mod dupe_filter_tests {
     fn item(id: u64, defindex: u32, craftable: bool, tradable: bool) -> ItemView {
         ItemView {
             paintkit: None,
+            wear: String::new(),
+            strange_rank: None,
             decal: None,
             pos: id as u32,
             id,
@@ -3111,6 +3126,8 @@ mod icon_pick_tests {
             icon_url_alt: String::new(),
             desc: String::new(),
             grade: Some("mythical".into()),
+            strange_rank: None,
+            wear: String::new(),
         }
     }
 

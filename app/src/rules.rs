@@ -83,7 +83,7 @@ impl AttrIds {
     }
 }
 
-fn attr_value(item: &Item, index: Option<u32>) -> Option<u32> {
+pub fn attr_value(item: &Item, index: Option<u32>) -> Option<u32> {
     let idx = index?;
     item.attributes.iter().find(|(i, _)| *i == idx).map(|(_, v)| *v)
 }
@@ -94,6 +94,7 @@ fn has_attr(item: &Item, index: Option<u32>) -> bool {
 
 pub const QUALITY_UNIQUE: u32 = 6;
 pub const QUALITY_STRANGE: u32 = 11;
+pub const QUALITY_DECORATED: u32 = 15;
 
 pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Classified<'a> {
     let def = schema.get(item.def_index);
@@ -383,6 +384,7 @@ mod tests {
             items: Default::default(),
             by_key: Default::default(),
             spell_by_attr: Default::default(),
+            kill_eater_ranks: Vec::new(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -414,6 +416,7 @@ mod tests {
             items: Default::default(),
             by_key: Default::default(),
             spell_by_attr: Default::default(),
+            kill_eater_ranks: Vec::new(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -455,6 +458,7 @@ mod tests {
             items: Default::default(),
             by_key: Default::default(),
             spell_by_attr: Default::default(),
+            kill_eater_ranks: Vec::new(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),
@@ -507,6 +511,7 @@ mod tests {
             items: Default::default(),
             by_key: Default::default(),
             spell_by_attr: Default::default(),
+            kill_eater_ranks: Vec::new(),
             attributes: Default::default(),
             qualities: Default::default(),
             tokens: Default::default(),

@@ -21,6 +21,10 @@ pub struct Entry {
     pub name: String,
     pub kind: String,
     pub icon_url: String,
+    /// Steam's own tags: the same booleans the community inventory page prints. None when
+    /// the cache predates this field.
+    pub tradable: Option<bool>,
+    pub marketable: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +69,13 @@ impl Names {
                 continue;
             };
             let icon_url = f.next().unwrap_or("").to_string();
+            let flag = |v: Option<&str>| match v {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            };
+            let tradable = flag(f.next());
+            let marketable = flag(f.next());
             if let Ok(id) = id.parse::<u64>() {
                 by_item.insert(
                     id,
@@ -72,6 +83,8 @@ impl Names {
                         name: name.to_string(),
                         kind: kind.to_string(),
                         icon_url,
+                        tradable,
+                        marketable,
                     },
                 );
             }
@@ -154,6 +167,8 @@ impl Names {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string(),
+                        tradable: d.get("tradable").and_then(|v| v.as_bool()),
+                        marketable: d.get("marketable").and_then(|v| v.as_bool()),
                     },
                 );
             }

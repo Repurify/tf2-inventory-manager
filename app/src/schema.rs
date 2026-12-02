@@ -186,6 +186,9 @@ pub struct Schema {
     /// spell attribute id (1004-1009) -> the spell item that applies it, e.g. 1009 -> the
     /// "Halloween Spell: Exorcism" def. Built from each tool's `usage.attributes`.
     pub spell_by_attr: HashMap<u32, u32>,
+    /// kill counts that promote a strange weapon, from `item_levels.KillEaterRank`, in rank
+    /// order (10, 25, 45 ... 10000). Rank 0 is plain "Strange".
+    pub kill_eater_ranks: Vec<u32>,
     /// lowercase attribute name -> attribute def index (resolved from the schema)
     pub attributes: HashMap<String, u32>,
     /// quality name -> id
@@ -249,6 +252,25 @@ impl Schema {
             }
         }
 
+        let mut kill_eater_ranks: Vec<u32> = Vec::new();
+        if let Some(levels) = vdf::get_obj(&root, "item_levels") {
+            if let Some(rank) = vdf::get_obj(levels, "KillEaterRank") {
+                let mut pairs: Vec<(u32, u32)> = rank
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let idx = k.parse::<u32>().ok()?;
+                        let score = v
+                            .as_obj()
+                            .and_then(|o| vdf::get_str(o, "score"))
+                            .and_then(|s| s.parse::<u32>().ok())?;
+                        Some((idx, score))
+                    })
+                    .collect();
+                pairs.sort_by_key(|(i, _)| *i);
+                kill_eater_ranks = pairs.into_iter().map(|(_, s)| s).collect();
+            }
+        }
+
         // which spell item applies which attribute: each spell lists what it sets in
         // tool.usage.attributes, so invert that
         let mut spell_by_attr: HashMap<u32, u32> = HashMap::new();
@@ -305,6 +327,7 @@ impl Schema {
             items,
             by_key,
             spell_by_attr,
+            kill_eater_ranks,
             attributes,
             qualities,
             tokens: HashMap::new(),
@@ -631,6 +654,32 @@ impl Schema {
 
     pub fn attr(&self, name: &str) -> Option<u32> {
         self.attributes.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// "Hale's Own" and friends: the name a strange weapon carries at this kill count.
+    /// Rank names live in the localisation as `KillEaterRank<N>`.
+    pub fn strange_rank(&self, kills: u32) -> Option<String> {
+        if self.kill_eater_ranks.is_empty() {
+            return None;
+        }
+        let mut rank = 0usize;
+        for (i, need) in self.kill_eater_ranks.iter().enumerate() {
+            if kills >= *need {
+                rank = i + 1;
+            } else {
+                break;
+            }
+        }
+        // the table has one more score row than there are rank names (its last row is the
+        // top rank), so cap the index at the last name
+        let rank = rank.min(self.kill_eater_ranks.len().saturating_sub(1));
+        let key = format!("KillEaterRank{rank}");
+        self.tokens.get(&key).cloned().or_else(|| {
+            self.tokens
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                .map(|(_, v)| v.clone())
+        })
     }
 
     pub fn quality_name(&self, id: u32) -> String {

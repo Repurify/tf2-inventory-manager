@@ -591,6 +591,8 @@ fn demo_plan() -> Result<pipeline::Plan> {
             icon_url_alt: String::new(),
             desc: schema.description(d),
             grade: schema.paint_grade(d.defindex).map(|g| g.to_string()),
+            strange_rank: schema.strange_rank(n as u32 * 137 % 12000),
+            wear: String::new(),
         });
     }
 
