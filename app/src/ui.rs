@@ -397,33 +397,7 @@ impl App {
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
-        // JIM ships the real TF2 Build font; use it for the whole UI.
-        let mut fonts = egui::FontDefinitions::default();
-        if std::env::var_os("TF2SORTER_NO_FONT").is_none() {
-            // tf2build-fixed.ttf is the same face with every glyph re-emitted by
-            // pathops (no self-intersections, no stale hinting), which is what
-            // stops the W losing a stroke at UI sizes.
-            let data = load_font();
-            if let Ok(bytes) = data {
-                fonts.font_data.insert(
-                    "tf2build".to_owned(),
-                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                    if let Some(f) = fonts.families.get_mut(&family) {
-                        f.insert(0, "tf2build".to_owned());
-                    }
-                }
-            }
-        }
-        ctx.set_fonts(fonts);
-        ctx.set_zoom_factor(1.15);
-
-        let mut v = egui::Visuals::dark();
-        v.panel_fill = egui::Color32::from_rgb(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2);
-        v.window_fill = v.panel_fill;
-        v.extreme_bg_color = egui::Color32::from_rgb(22, 20, 19);
-        ctx.set_visuals(v);
+        install_theme(ctx);
     }
 
     /// Install a plan and everything derived from it.
@@ -962,6 +936,40 @@ fn load_font() -> std::io::Result<Vec<u8>> {
         }
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("no font in assets/")))
+}
+
+/// Fonts, zoom and palette, applied once at startup.
+///
+/// The theme is **pinned to dark**: egui 0.31 follows the OS by default, and `set_visuals`
+/// only fills in whichever theme is active. On a Windows box in light mode that left the
+/// panels dark (explicit fills) while every button, checkbox and text field came out white.
+fn install_theme(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    if std::env::var_os("TF2SORTER_NO_FONT").is_none() {
+        // tf2build-fixed.ttf is the same face with every glyph re-emitted by pathops
+        // (no self-intersections, no stale hinting), which is what stops the W losing a
+        // stroke at UI sizes.
+        if let Ok(bytes) = load_font() {
+            fonts.font_data.insert(
+                "tf2build".to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                if let Some(f) = fonts.families.get_mut(&family) {
+                    f.insert(0, "tf2build".to_owned());
+                }
+            }
+        }
+    }
+    ctx.set_fonts(fonts);
+    ctx.set_zoom_factor(1.15);
+    ctx.set_theme(egui::ThemePreference::Dark);
+
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = egui::Color32::from_rgb(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2);
+    v.window_fill = v.panel_fill;
+    v.extreme_bg_color = egui::Color32::from_rgb(22, 20, 19);
+    ctx.set_visuals(v);
 }
 
 impl eframe::App for App {
@@ -1688,5 +1696,29 @@ mod font_tests {
             magic == [0x00, 0x01, 0x00, 0x00] || magic == b"true" || magic == b"OTTO",
             "not a font: {magic:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::install_theme;
+    use eframe::egui;
+
+    /// egui 0.31 follows the OS theme unless told otherwise; a Windows box in light mode
+    /// used to leave our panels dark and every widget white.
+    #[test]
+    fn theme_is_pinned_dark() {
+        let ctx = egui::Context::default();
+        install_theme(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Dark, "theme preference must be Dark");
+        let v = ctx.style().visuals.clone();
+        assert!(v.dark_mode, "visuals must be the dark set");
+        assert_eq!(
+            (v.panel_fill.r(), v.panel_fill.g(), v.panel_fill.b()),
+            (super::PANEL_BG.0, super::PANEL_BG.1, super::PANEL_BG.2),
+            "panel colour must be ours, not egui's default"
+        );
+        // a widget colour that would be near-white under the light theme
+        assert!(v.widgets.inactive.bg_fill.r() < 120, "buttons must not be light");
     }
 }
