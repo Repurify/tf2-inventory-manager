@@ -2279,14 +2279,15 @@ impl App {
                     // you drag *from*, so its cells must still sense drags
                     let drag_source = editable
                         || self.settings.layout == crate::settings::LayoutMode::SideBySide;
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(cell, cell),
-                        if drag_source {
-                            egui::Sense::click_and_drag()
-                        } else {
-                            egui::Sense::hover()
-                        },
-                    );
+                    // CURRENT is read-only, but it must still take clicks so items can be
+                    // selected there (in single view as well as side-by-side). Dragging out
+                    // of it is only wired up when it is a drag source.
+                    let sense = if drag_source {
+                        egui::Sense::click_and_drag()
+                    } else {
+                        egui::Sense::click()
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(cell, cell), sense);
 
                     let item_id = if editable {
                         self.editor.as_ref().and_then(|e| e.layout.get(&pos).copied())

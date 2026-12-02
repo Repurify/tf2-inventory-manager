@@ -133,15 +133,30 @@ impl Editor {
             self.select_only(id);
             return;
         };
-        let (Some(a), Some(b)) = (self.slot_of(anchor), self.slot_of(id)) else {
+        // Items dragged in are in `layout`; items still only in the live bag are not, so a
+        // range that starts or ends on CURRENT has to look at their current slots too.
+        let pos = |e: &Self, want: u64| {
+            e.slot_of(want).or_else(|| {
+                e.current
+                    .iter()
+                    .find(|(_, v)| **v == want)
+                    .map(|(k, _)| *k)
+            })
+        };
+        let (Some(a), Some(b)) = (pos(self, anchor), pos(self, id)) else {
             self.select_only(id);
             return;
         };
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        for (slot, item) in &self.layout {
-            if *slot >= lo && *slot <= hi {
-                self.selection.insert(*item);
-            }
+        let in_range: Vec<u64> = self
+            .layout
+            .iter()
+            .chain(self.current.iter())
+            .filter(|(slot, _)| **slot >= lo && **slot <= hi)
+            .map(|(_, item)| *item)
+            .collect();
+        for item in in_range {
+            self.selection.insert(item);
         }
     }
 
@@ -1124,6 +1139,35 @@ mod tests {
         assert!(e.layout.is_empty() && e.empty_plan);
         assert!(e.undo());
         assert_eq!(e.layout, before, "ctrl+z restores the cleared layout");
+    }
+
+    /// Shift-range must work on CURRENT items that were never dragged into the plan - the
+    /// empty-plan case, where `layout` has nothing in it.
+    #[test]
+    fn shift_range_covers_items_still_only_in_current() {
+        let mut e = editor((1..=6u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.set_empty_plan(true);
+        assert!(e.layout.is_empty());
+        e.select_only(2);
+        e.extend_to(5);
+        let mut got: Vec<u64> = e.selection.iter().copied().collect();
+        got.sort();
+        assert_eq!(got, vec![2, 3, 4, 5], "range over the live bag: {got:?}");
+    }
+
+    /// Ctrl-click accumulates in empty-plan mode too.
+    #[test]
+    fn toggling_accumulates_without_a_plan() {
+        let mut e = editor((1..=6u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.set_empty_plan(true);
+        e.select_only(1);
+        e.toggle(4);
+        e.toggle(6);
+        assert_eq!(e.selection.len(), 3);
+        e.toggle(4);
+        assert_eq!(e.selection.len(), 2, "clicking it again removes it");
     }
 
 }
