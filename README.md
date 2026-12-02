@@ -145,3 +145,15 @@ the UI looks right out of the box. Delete `assets/` and the app falls back to eg
 
 `fix_font.py` documents the glyph repair applied to the shipped font (`tf2build-fixed.ttf`): every
 glyph re-emitted through skia-pathops, no stale hinting.
+
+## Building
+
+```
+cd app && cargo build --release
+cp target/release/tf2-sorter.exe "../TF2 Sorter.exe"
+python3 tools/stamp_icon.py "../TF2 Sorter.exe"
+```
+
+The last step is not optional for a release: egui sets the window icon at runtime, but Explorer
+reads the PE resource, and there is no `rc.exe`/`windres` here. `tools/stamp_icon.py` writes the
+icon group into the exe with the Win32 resource API.
