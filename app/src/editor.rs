@@ -520,21 +520,29 @@ impl Editor {
             }
         }
 
+        // Place by swap, not by pushing: the old "carry" loop moved the occupant one slot
+        // on and repeated, so dropping a filtered selection into a full bag shifted every
+        // remaining item by one - the whole backpack appeared to move. Whoever is sitting
+        // on a target takes a slot freed by the moved items instead.
+        let vacated: Vec<u32> = targets
+            .iter()
+            .filter_map(|(_, id)| next.iter().find(|(_, v)| *v == id).map(|(s, _)| *s))
+            .collect();
+        let mut freed = vacated.into_iter();
+        let mut displaced: Vec<u64> = Vec::new();
         for (target, id) in targets {
-            let mut carry = id;
-            let mut at = target.max(1);
-            loop {
-                match next.remove(&at) {
-                    Some(existing) => {
-                        next.insert(at, carry);
-                        carry = existing;
-                        at = if at < self.slots { at + 1 } else { 1 };
-                    }
-                    None => {
-                        next.insert(at, carry);
-                        break;
-                    }
-                }
+            if let Some(existing) = next.remove(&target.max(1)) {
+                displaced.push(existing);
+            }
+            next.insert(target.max(1), id);
+        }
+        for occupant in displaced {
+            let home = freed
+                .by_ref()
+                .find(|s| !next.contains_key(s))
+                .or_else(|| (1..=self.slots).find(|s| !next.contains_key(s)));
+            if let Some(slot) = home {
+                next.insert(slot, occupant);
             }
         }
 
@@ -978,12 +986,11 @@ mod tests {
         assert!(e.is_dirty());
     }
 
-    /// This used to assert that the selection slid onto "the first free slot" and the
-    /// occupants stayed put - which is the behaviour the user reported as broken. A drop
-    /// on an occupied slot now inserts: the moved item takes the slot and the occupant is
-    /// pushed forward one slot at a time until the chain reaches a gap.
+    /// A drop on an occupied slot swaps: the moved item takes the slot and whoever was
+    /// there takes the slot the moved item left. (Pushing the occupant forward one slot at
+    /// a time cascaded through the whole bag - the "moves everything" bug.)
     #[test]
-    fn moving_a_selection_onto_occupied_slots_inserts_and_pushes_occupants() {
+    fn moving_a_selection_onto_occupied_slots_swaps() {
         let mut e = editor(vec![
             item(10, 13, "scout", "primary", true, true),
             item(20, 18, "soldier", "primary", true, true),
@@ -992,8 +999,8 @@ mod tests {
         e.select_only(10);
         e.move_selection_to(2); // slot 2 is taken by item 20
         assert_eq!(e.layout.get(&2), Some(&10), "the moved item takes the slot");
-        assert_eq!(e.layout.get(&3), Some(&20), "the occupant moves over one slot");
-        assert_eq!(e.layout.get(&4), Some(&30), "and pushes the next one too");
+        assert_eq!(e.layout.get(&1), Some(&20), "the occupant takes the vacated slot");
+        assert_eq!(e.layout.get(&3), Some(&30), "nothing else moves");
         assert_eq!(e.layout.len(), 3, "no item may be lost");
         assert!(e.is_dirty());
     }
@@ -1021,10 +1028,10 @@ mod tests {
         assert_eq!(editor_page(51), 2, "slot 51 must be page 2");
     }
 
-    /// Dropping three items on slots 1..3 must put them there and push the previous
-    /// occupants forward one slot each, cascading until a gap - not scatter them away.
+    /// Dropping three items on slots 1..3 puts them there; the three they displaced take
+    /// the slots the moved items left. Nothing cascades past them.
     #[test]
-    fn move_selection_inserts_and_displaces_occupants() {
+    fn move_selection_swaps_with_the_occupants() {
         let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
         e.slots = 300;
         for id in 8..=10u64 {
@@ -1036,13 +1043,36 @@ mod tests {
         assert_eq!(e.layout[&1], 8);
         assert_eq!(e.layout[&2], 9);
         assert_eq!(e.layout[&3], 10);
-        assert_eq!(e.layout[&4], 1);
-        assert_eq!(e.layout[&5], 2);
-        assert_eq!(e.layout[&6], 3);
-        assert_eq!(e.layout[&7], 4);
-        assert_eq!(e.layout[&8], 5);
-        assert_eq!(e.layout[&9], 6);
-        assert_eq!(e.layout[&10], 7);
+        assert_eq!(e.layout[&4], 4, "the rest stay where they were");
+        assert_eq!(e.layout[&5], 5);
+        assert_eq!(e.layout[&6], 6);
+        assert_eq!(e.layout[&7], 7);
+        assert_eq!(e.layout[&8], 1, "the displaced three land in the vacated slots");
+        assert_eq!(e.layout[&9], 2);
+        assert_eq!(e.layout[&10], 3);
+    }
+
+    /// The reported bug: filter CURRENT for refined metal, select the one at the very start
+    /// and the one at the very end, drop them on the plan - and the whole backpack shifted.
+    #[test]
+    fn a_filtered_selection_spanning_the_bag_moves_only_itself() {
+        let mut e = editor((1..=200u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 200;
+        e.selection.clear();
+        e.selection.insert(1);
+        e.selection.insert(200);
+        let before = e.layout.clone();
+        e.move_selection_to(98);
+
+        assert_eq!(e.layout.len(), 200, "the bag keeps every item");
+        assert_eq!(e.layout[&98], 1, "first selected lands on the drop slot");
+        assert_eq!(e.layout[&99], 200, "second follows it");
+        // only the two displaced items and the two moved ones changed slot
+        let changed = before
+            .iter()
+            .filter(|(slot, id)| e.layout.get(slot) != Some(id))
+            .count();
+        assert_eq!(changed, 4, "exactly four slots change, not the whole bag");
     }
 
     /// Every drop position, with a selection of every size, keeps the exact same item set.
@@ -1105,11 +1135,11 @@ mod tests {
         assert_eq!(e.layout.len(), 40);
         assert_eq!(e.layout.get(&2), Some(&30));
         assert_eq!(e.layout.get(&5), Some(&33));
-        // the displaced occupants shifted forward one slot each. Slot 5 held item 4 by the
-        // time the second drop landed there, because the first insert had already pushed
-        // the 2..29 run up by one.
-        assert_eq!(e.layout.get(&3), Some(&2));
-        assert_eq!(e.layout.get(&6), Some(&4));
+        // the two displaced occupants take the slots the moved items left (30 and 33),
+        // and nothing else moves
+        assert_eq!(e.layout.get(&30), Some(&2));
+        assert_eq!(e.layout.get(&33), Some(&5));
+        assert_eq!(e.layout.get(&3), Some(&3), "the run between them is untouched");
     }
 
     /// A move with no drag in progress (page buttons, move to end) starts the block at the
@@ -1188,8 +1218,8 @@ mod tests {
         assert_eq!(e.layout.get(&39), Some(&1), "the block starts 11 slots earlier");
         assert_eq!(e.layout.get(&50), Some(&12), "and ends on the drop slot");
         assert_eq!(e.layout.len(), 60, "nothing lost");
-        // the twelve items that used to sit on 39..50 were pushed twelve slots forward
-        assert_eq!(e.layout.get(&51), Some(&39), "the old occupants shifted, not vanished");
+        // the twelve items that used to sit on 39..50 take the slots the block vacated
+        assert_eq!(e.layout.get(&1), Some(&39), "the old occupants moved, not vanished");
     }
 
     /// Wrap mode keeps the old behaviour: the block continues on the next page.

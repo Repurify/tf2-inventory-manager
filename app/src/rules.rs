@@ -138,7 +138,11 @@ pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Clas
     let has_recipe = def
         .map(|d| !d.craft_class.is_empty() || !d.craft_material_type.is_empty())
         .unwrap_or(false);
-    let craftable = has_recipe && !has_attr(item, attrs.cannot_craft);
+    // some defs say it structurally with the `no_craft` prefab instead of attribute 449
+    let no_craft = def
+        .map(|d| d.prefabs.iter().any(|p| p.eq_ignore_ascii_case("no_craft")))
+        .unwrap_or(false);
+    let craftable = has_recipe && !no_craft && !has_attr(item, attrs.cannot_craft);
 
     // marketable needs the item to be tradable first, and "is marketable" = 0 vetoes it
     let marketable_flag = attr_value(item, attrs.marketable).unwrap_or(1);
