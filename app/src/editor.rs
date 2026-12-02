@@ -36,6 +36,9 @@ pub struct Editor {
     /// dragged in. Everything else keeps its current slot, so `diff()` emits only the
     /// moves that were actually made.
     pub empty_plan: bool,
+    /// true when the current drag started on the PLANNED panel; a drag that starts on
+    /// CURRENT must never edit the plan
+    pub drag_from_plan: bool,
     /// what to do when a move does not fit where it was dropped
     pub overflow: crate::settings::MoveOverflow,
     /// undo/redo: snapshots of `layout` (+ the empty-plan flag) taken before each edit
@@ -67,6 +70,7 @@ impl Editor {
             anchor: None,
             dragging: None,
             empty_plan: false,
+            drag_from_plan: false,
             overflow: crate::settings::MoveOverflow::StayOnPage,
             history: Vec::new(),
             future: Vec::new(),
@@ -79,6 +83,19 @@ impl Editor {
 
     pub fn item(&self, id: u64) -> Option<&ItemView> {
         self.items.get(&id)
+    }
+
+
+    /// Where an item sits for shape purposes: its planned slot when it has one, otherwise
+    /// the slot it lives in. Items dragged straight out of CURRENT have no planned slot
+    /// yet, and without this the gaps between them collapse when they land in the plan.
+    fn source_slot(&self, id: u64) -> Option<u32> {
+        self.slot_of(id).or_else(|| {
+            self.current
+                .iter()
+                .find(|(_, v)| **v == id)
+                .map(|(k, _)| *k)
+        })
     }
 
     pub fn slot_of(&self, id: u64) -> Option<u32> {
@@ -233,6 +250,10 @@ impl Editor {
             let id = *id;
             let old = self.slot_of(id);
             self.layout.retain(|_, v| *v != id);
+            // empty plan: "back to current" simply means it is no longer planned
+            if self.empty_plan {
+                continue;
+            }
             let Some(live) = self
                 .current
                 .iter()
@@ -389,14 +410,14 @@ impl Editor {
             .or_else(|| ids.first().copied());
         let anchor_slot = anchor_id.and_then(|id| self.slot_of(id)).unwrap_or(ids
             .first()
-            .and_then(|id| self.slot_of(*id))
+            .and_then(|id| self.source_slot(*id))
             .unwrap_or(start_slot));
 
         // Where the block would end if it started at `start_slot`, then let the overflow
         // setting decide what happens when that does not fit.
         let span = ids
             .iter()
-            .map(|id| self.slot_of(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot))
+            .map(|id| self.source_slot(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot))
             .max()
             .unwrap_or(0);
         let mut start_slot = start_slot;
@@ -425,7 +446,7 @@ impl Editor {
         let mut targets: Vec<(u32, u64)> = ids
             .iter()
             .map(|id| {
-                let offset = self.slot_of(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot);
+                let offset = self.source_slot(*id).unwrap_or(anchor_slot).saturating_sub(anchor_slot);
                 let raw = start_slot.saturating_add(offset);
                 let slot = match self.overflow {
                     // wrapping means the last page continues at slot 1
@@ -769,6 +790,7 @@ mod tests {
             anchor: None,
             dragging: None,
             empty_plan: false,
+            drag_from_plan: false,
             overflow: crate::settings::MoveOverflow::StayOnPage,
             history: Vec::new(),
             future: Vec::new(),
@@ -1211,8 +1233,11 @@ mod tests {
         e.place(2, 20);
         assert_eq!(e.layout.get(&20), Some(&2));
         e.return_to_live(&[2]);
-        assert_eq!(e.layout.get(&2), Some(&2), "home again: {:?}", e.layout);
-        assert_eq!(e.layout.get(&20), None);
+        assert!(
+            e.layout.is_empty(),
+            "dropping back on CURRENT removes it from the plan: {:?}",
+            e.layout
+        );
     }
 
     /// In a full copy of the bag, whatever was planned for the live slot takes the slot the
@@ -1232,6 +1257,24 @@ mod tests {
             e.layout
         );
         assert_eq!(e.layout.len(), 6, "nothing lost");
+    }
+
+    /// Dragging a spaced-out selection out of CURRENT must keep the gaps when it lands in
+    /// the plan (slots 1, 3, 5 -> 20, 22, 24), not pack them together.
+    #[test]
+    fn gaps_survive_a_drag_out_of_current() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        e.set_empty_plan(true);
+        e.selection = [1u64, 3, 5].iter().copied().collect();
+        e.selection.insert(1);
+        e.anchor = Some(1);
+        e.dragging = Some(1);
+        e.move_selection_to(20);
+        assert_eq!(e.layout.get(&20), Some(&1), "{:?}", e.layout);
+        assert_eq!(e.layout.get(&22), Some(&3), "gap kept: {:?}", e.layout);
+        assert_eq!(e.layout.get(&24), Some(&5), "gap kept: {:?}", e.layout);
+        assert_eq!(e.layout.len(), 3);
     }
 
 }

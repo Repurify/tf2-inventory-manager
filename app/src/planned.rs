@@ -141,6 +141,7 @@ mod tests {
             anchor: None,
             dragging: None,
             empty_plan: false,
+            drag_from_plan: false,
             overflow: crate::settings::MoveOverflow::StayOnPage,
             history: Vec::new(),
             future: Vec::new(),

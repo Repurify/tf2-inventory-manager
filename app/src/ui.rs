@@ -1821,6 +1821,7 @@ impl eframe::App for App {
                 if ui.input(|i| i.pointer.any_released()) {
                     if let Some(e) = &mut self.editor {
                         e.dragging = None;
+                        e.drag_from_plan = false;
                     }
                     self.page_hover = None;
                 }
@@ -2380,6 +2381,7 @@ impl App {
                                     e.select_only(id);
                                 }
                                 e.dragging = Some(id);
+                                e.drag_from_plan = editable;
                             }
                         }
                     }
@@ -2396,7 +2398,8 @@ impl App {
                         });
                         if pointer_here && ui.input(|i| i.pointer.any_released()) {
                             if let Some(e) = &mut self.editor {
-                                if let Some(id) = e.dragging {
+                                // a drag that began in CURRENT is not a plan edit
+                                if let (Some(id), true) = (e.dragging, e.drag_from_plan) {
                                     let mut ids: Vec<u64> = if e.selection.contains(&id) {
                                         e.selection.iter().copied().collect()
                                     } else {
