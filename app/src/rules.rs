@@ -1,0 +1,347 @@
+//! Classification and the rule engine.
+//!
+//! Rules are data (`Condition` trees), not hardcoded branches: a user category is
+//! just an ordered list of conditions. The default set below implements the layout
+//! from the brief — crafting weapons first, weapons collection last.
+
+use crate::inventory::Item;
+use crate::schema::{ItemDef, Schema};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Weapon,
+    Cosmetic,
+    Crate,
+    Tool,
+    Other,
+}
+
+pub struct Classified<'a> {
+    pub item: &'a Item,
+    pub def: Option<&'a ItemDef>,
+    pub kind: Kind,
+    pub name: String,
+    pub quality: u32,
+    pub craftable: bool,
+    pub tradable: bool,
+    pub reskin: bool,
+    pub halloween: bool,
+    pub achievement: bool,
+    pub killstreak: u32,
+    pub slot: String,
+    pub classes: Vec<String>,
+}
+
+/// Attribute def indices, resolved from the schema rather than hardcoded.
+pub struct AttrIds {
+    pub cannot_trade: Option<u32>,
+    pub cannot_craft: Option<u32>,
+    pub always_tradable: Option<u32>,
+    pub halloween_item: Option<u32>,
+    pub killstreak_tier: Option<u32>,
+    pub crate_series: Option<u32>,
+}
+
+impl AttrIds {
+    pub fn from_schema(schema: &Schema) -> Self {
+        AttrIds {
+            cannot_trade: schema.attr("cannot trade"),
+            cannot_craft: schema.attr("cannot craft"),
+            always_tradable: schema.attr("always tradable"),
+            halloween_item: schema.attr("halloween item"),
+            // from g-man-tf2's documented attribute list
+            killstreak_tier: Some(2025),
+            crate_series: Some(187),
+        }
+    }
+}
+
+fn attr_value(item: &Item, index: Option<u32>) -> Option<u32> {
+    let idx = index?;
+    item.attributes.iter().find(|(i, _)| *i == idx).map(|(_, v)| *v)
+}
+
+fn has_attr(item: &Item, index: Option<u32>) -> bool {
+    attr_value(item, index).map(|v| v != 0).unwrap_or(false)
+}
+
+pub const QUALITY_UNIQUE: u32 = 6;
+pub const QUALITY_STRANGE: u32 = 11;
+
+pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Classified<'a> {
+    let def = schema.get(item.def_index);
+    // A crate series attribute (187) is the reliable signal — war paint cases carry
+    // no item_class at all, so schema flags alone miss them.
+    let is_crate_item = attr_value(item, attrs.crate_series).is_some();
+    let kind = if is_crate_item {
+        Kind::Crate
+    } else {
+        match def {
+            Some(d) if d.is_weapon() => Kind::Weapon,
+            Some(d) if d.is_cosetmetic_safe() => Kind::Cosmetic,
+            Some(d) if d.is_crate() => Kind::Crate,
+            Some(d) if d.is_tool() => Kind::Tool,
+            _ => Kind::Other,
+        }
+    };
+
+    let always_tradable = has_attr(item, attrs.always_tradable);
+    let cannot_trade = has_attr(item, attrs.cannot_trade);
+    // Self-Made / Community / Valve qualities are never tradable regardless of
+    // what attributes the item carries.
+    let locked_quality = matches!(item.quality, 8 | 9 | 10);
+    let tradable = always_tradable
+        || (!cannot_trade && !locked_quality && item.origin != 1);
+
+    let craftable = !has_attr(item, attrs.cannot_craft) && !cannot_trade;
+
+    let halloween = def.map(|d| d.is_halloween_only()).unwrap_or(false)
+        || has_attr(item, attrs.halloween_item);
+
+    Classified {
+        item,
+        def,
+        kind,
+        name: def
+            .map(|d| schema.display(d))
+            .unwrap_or_else(|| format!("#{}", item.def_index)),
+        quality: item.quality,
+        craftable,
+        tradable,
+        // NOTE: items_game's `base_item_name` is a weapon-family name (weapon_bonk has
+        // "Bonk! Atomic Punch"), not a reskin marker — using it marked stock weapons as
+        // reskins. There is no reliable schema flag for "reskin"; it needs an explicit
+        // defindex list, so it stays false and rules should use Defindex overrides.
+        reskin: false,
+        halloween,
+        achievement: item.origin == 1,
+        killstreak: attr_value(item, attrs.killstreak_tier).unwrap_or(0),
+        slot: def.map(|d| d.slot_label().to_string()).unwrap_or_default(),
+        classes: def.map(|d| d.classes().to_vec()).unwrap_or_default(),
+    }
+}
+
+// `ItemDef::is_cosmetic` exists; this shim keeps the match arm readable.
+trait CosemeticSafe {
+    fn is_cosetmetic_safe(&self) -> bool;
+}
+impl CosemeticSafe for ItemDef {
+    fn is_cosetmetic_safe(&self) -> bool {
+        self.is_cosmetic()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Condition {
+    Kind(Kind),
+    Quality(u32),
+    Craftable(bool),
+    Tradable(bool),
+    Reskin(bool),
+    Halloween(bool),
+    Achievement(bool),
+    KillstreakMin(u32),
+    Class(String),
+    Slot(String),
+    NameContains(String),
+    /// Matches the schema item_class (substring, case-insensitive).
+    ItemClass(String),
+    Defindex(Vec<u32>),
+    All(Vec<Condition>),
+    Any(Vec<Condition>),
+    Not(Box<Condition>),
+}
+
+impl Condition {
+    pub fn matches(&self, c: &Classified) -> bool {
+        match self {
+            Condition::Kind(k) => c.kind == *k,
+            Condition::Quality(q) => c.quality == *q,
+            Condition::Craftable(v) => c.craftable == *v,
+            Condition::Tradable(v) => c.tradable == *v,
+            Condition::Reskin(v) => c.reskin == *v,
+            Condition::Halloween(v) => c.halloween == *v,
+            Condition::Achievement(v) => c.achievement == *v,
+            Condition::KillstreakMin(t) => c.killstreak >= *t,
+            Condition::Class(name) => c.classes.iter().any(|x| x.eq_ignore_ascii_case(name)),
+            Condition::Slot(s) => c.slot.eq_ignore_ascii_case(s),
+            Condition::NameContains(s) => c.name.to_lowercase().contains(&s.to_lowercase()),
+            Condition::ItemClass(s) => c
+                .def
+                .map(|d| d.item_class.to_lowercase().contains(&s.to_lowercase()))
+                .unwrap_or(false),
+            Condition::Defindex(list) => list.contains(&c.item.def_index),
+            Condition::All(list) => list.iter().all(|c2| c2.matches(c)),
+            Condition::Any(list) => list.iter().any(|c2| c2.matches(c)),
+            Condition::Not(inner) => !inner.matches(c),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Category {
+    pub name: String,
+    pub condition: Condition,
+    /// Maximum number of items this category may claim. Overflow falls through to
+    /// the next matching category — this is what lets page 1 hold crafting stock
+    /// while the rest of the weapons join the collection.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuleSet {
+    pub categories: Vec<Category>,
+}
+
+impl RuleSet {
+    /// Assign each classified item (in the order given) to a category index.
+    /// `self.categories.len()` means "Unsorted".
+    pub fn assign(&self, items: &[&Classified]) -> Vec<usize> {
+        let mut counts = vec![0usize; self.categories.len()];
+        items
+            .iter()
+            .map(|c| {
+                for (i, cat) in self.categories.iter().enumerate() {
+                    if !cat.condition.matches(c) {
+                        continue;
+                    }
+                    if let Some(max) = cat.limit {
+                        if counts[i] >= max {
+                            continue;
+                        }
+                    }
+                    counts[i] += 1;
+                    return i;
+                }
+                self.categories.len()
+            })
+            .collect()
+    }
+
+    pub fn all_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.categories.iter().map(|c| c.name.clone()).collect();
+        names.push("Unsorted".to_string());
+        names
+    }
+}
+
+/// The layout from the brief, expressed as ordered rules.
+pub fn default_ruleset() -> RuleSet {
+    let crafting = Condition::All(vec![
+        Condition::Kind(Kind::Weapon),
+        Condition::Quality(QUALITY_UNIQUE),
+        Condition::Craftable(true),
+        Condition::Tradable(true),
+        Condition::Reskin(false),
+        Condition::Achievement(false),
+        Condition::Halloween(false),
+    ]);
+
+    RuleSet {
+        categories: vec![
+            // One page of crafting stock; the overflow becomes collection weapons.
+            Category { name: "Crafting Weapons".into(), condition: crafting.clone(), limit: Some(50) },
+            Category { name: "Halloween".into(), condition: Condition::Halloween(true), limit: None },
+            Category {
+                name: "Strange & Killstreak".into(),
+                condition: Condition::Any(vec![
+                    Condition::Quality(QUALITY_STRANGE),
+                    Condition::KillstreakMin(1),
+                ]),
+                limit: None,
+            },
+            Category {
+                name: "Warpaints".into(),
+                condition: Condition::All(vec![
+                    Condition::NameContains("war paint".into()),
+                    Condition::Not(Box::new(Condition::Kind(Kind::Crate))),
+                ]),
+                limit: None,
+            },
+            Category { name: "Cosmetics".into(), condition: Condition::Kind(Kind::Cosmetic), limit: None },
+            Category { name: "Achievement".into(), condition: Condition::Achievement(true), limit: None },
+            Category { name: "Tokens".into(), condition: Condition::ItemClass("token".into()), limit: None },
+            Category { name: "Currency".into(), condition: Condition::ItemClass("craft_item".into()), limit: None },
+            Category {
+                name: "Crates & Tools".into(),
+                condition: Condition::Any(vec![Condition::Kind(Kind::Crate), Condition::Kind(Kind::Tool)]),
+                limit: None,
+            },
+            Category { name: "Weapon Collection".into(), condition: crafting, limit: None },
+        ],
+    }
+}
+
+/// Class order from the brief: Scout … Spy, then all-class.
+pub fn class_rank(classes: &[String]) -> u8 {
+    const ORDER: [&str; 9] = [
+        "scout", "soldier", "pyro", "demoman", "heavy", "engineer", "medic", "sniper", "spy",
+    ];
+    if classes.is_empty() {
+        return 99;
+    }
+    classes
+        .iter()
+        .filter_map(|c| ORDER.iter().position(|o| o.eq_ignore_ascii_case(c)).map(|p| p as u8))
+        .min()
+        .unwrap_or(98)
+}
+
+pub fn slot_rank(slot: &str) -> u8 {
+    match slot.to_ascii_lowercase().as_str() {
+        "primary" => 1,
+        "secondary" => 2,
+        "melee" => 3,
+        "head" | "hat" => 4,
+        "misc" => 5,
+        _ => 9,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(def_index: u32, quality: u32, origin: u32, attrs: Vec<(u32, u32)>) -> Item {
+        Item {
+            id: def_index as u64,
+            position: def_index,
+            inventory: 0,
+            def_index,
+            quality,
+            level: 1,
+            quantity: 1,
+            flags: 0,
+            origin,
+            in_use: false,
+            style: 0,
+            custom_name: String::new(),
+            attributes: attrs,
+        }
+    }
+
+    #[test]
+    fn class_and_slot_ranking_follow_the_brief() {
+        assert!(class_rank(&["scout".into()]) < class_rank(&["spy".into()]));
+        assert!(class_rank(&["spy".into()]) < class_rank(&[]));
+        assert!(slot_rank("primary") < slot_rank("secondary"));
+        assert!(slot_rank("secondary") < slot_rank("melee"));
+    }
+
+    #[test]
+    fn conditions_compose() {
+        let schema = Schema {
+            items: Default::default(),
+            attributes: Default::default(),
+            qualities: Default::default(),
+            tokens: Default::default(),
+        };
+        let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None };
+        let it = item(13, QUALITY_UNIQUE, 0, vec![(2025, 2)]);
+        let c = classify(&it, &schema, &attrs);
+        assert!(Condition::All(vec![Condition::Quality(QUALITY_UNIQUE), Condition::Craftable(true)]).matches(&c));
+        assert!(Condition::KillstreakMin(2).matches(&c));
+        assert!(!Condition::KillstreakMin(3).matches(&c));
+        assert!(Condition::Not(Box::new(Condition::Halloween(true))).matches(&c));
+    }
+}

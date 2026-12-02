@@ -1,0 +1,25 @@
+# build output
+/target/
+app/target/
+*.exe
+*.pdb
+
+# local runtime data: your inventory, backups and caches never belong in the repo
+/backups/
+/cache/
+app/backups/
+app/cache/
+*.tsv
+
+# Valve reference material used while building the UI - not redistributed
+/refs/
+
+# working notes
+SESSION_STATE.md
+
+# scratch
+*.png
+*.zip
+# ...except the app icon, which is compiled into the binary
+!assets/*.png
+steam_appid.txt

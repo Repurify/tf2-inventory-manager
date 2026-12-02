@@ -1,0 +1,355 @@
+//! Shared pipeline: load → classify → layout → plan.
+//!
+//! Both the CLI and the GUI go through here so they can never disagree about what
+//! the sort will do.
+
+use crate::layout;
+use crate::planner::{self, Move};
+use crate::rules::{self, Kind};
+use crate::schema::Schema;
+use crate::session::Session;
+use std::collections::HashMap;
+use anyhow::Result;
+use std::collections::BTreeMap;
+
+pub const SLOTS_PER_PAGE: u32 = 50;
+
+#[derive(Debug, Clone)]
+pub struct ItemView {
+    pub pos: u32,
+    pub id: u64,
+    pub defindex: u32,
+    pub name: String,
+    pub quality: u32,
+    pub slot: String,
+    pub class: String,
+    pub kind: Kind,
+    pub halloween: bool,
+    pub craftable: bool,
+    pub tradable: bool,
+    /// `image_inventory` path, e.g. "backpack/weapons/c_models/c_scattergun"
+    pub icon: String,
+    /// Steam economy `icon_url`, used when the VPK has no texture for this def
+    pub icon_url: String,
+    /// in-game description text (`item_description` localisation token)
+    pub desc: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CategoryView {
+    pub name: String,
+    pub count: usize,
+    pub start_page: u32,
+    pub end_page: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub steam_id: u64,
+    pub slots: u32,
+    pub pages: u32,
+    pub items: Vec<ItemView>,
+    pub categories: Vec<CategoryView>,
+    pub desired: BTreeMap<u32, u64>,
+    pub moves: Vec<Move>,
+    pub notes: Vec<String>,
+}
+
+/// Steam ships the localization as UTF-16LE. English is always installed, and it is what we
+/// read by default so item names match the schema and stay inside TF2 Build's Latin glyph set.
+///
+/// If English is somehow absent, whatever `tf_*.txt` the install does have is used instead of
+/// falling back to raw `#TF_...` tokens. `TF_LOCALE_TXT` (or the older `TF_ENGLISH_TXT`) picks
+/// an explicit file.
+pub fn token_paths() -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(explicit) = std::env::var("TF_LOCALE_TXT").or_else(|_| std::env::var("TF_ENGLISH_TXT")) {
+        out.push(explicit.into());
+    }
+
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for drive in 'C'..='Z' {
+        for prefix in ["Steam", "Program Files (x86)/Steam", "Program Files/Steam"] {
+            dirs.push(
+                format!("{drive}:/{prefix}/steamapps/common/Team Fortress 2/tf/resource").into(),
+            );
+        }
+    }
+
+    if let Some(dir) = dirs.iter().find(|d| d.exists()) {
+        out.push(dir.join("tf_english.txt"));
+        // any other language, alphabetically, so a non-English install still gets names
+        let mut others: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("tf_") && n.ends_with(".txt"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        others.sort();
+        out.extend(others);
+    }
+    out
+}
+
+fn apply_localization(schema: &mut Schema) {
+    for p in token_paths() {
+        let p = p.as_path();
+        if p.exists() {
+            if let Err(e) = schema.load_tokens(p) {
+                eprintln!("localization failed: {e:#}");
+            }
+            break;
+        }
+    }
+}
+
+/// Schema straight from the on-disk cache — no Steam session needed, so `def`,
+/// icon and name checks still work while the GC is unreachable.
+pub fn load_cached_schema() -> Result<Schema> {
+    let cache = std::path::Path::new("cache/items_game.txt");
+    let text = std::fs::read_to_string(cache)
+        .map_err(|e| anyhow::anyhow!("reading {}: {e}", cache.display()))?;
+    let mut schema = Schema::from_text(&text)?;
+    apply_localization(&mut schema);
+    Ok(schema)
+}
+
+pub fn load_schema(session: &Session) -> Result<Schema> {
+    let url = session
+        .schema_url
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("the GC has not sent the item schema URL yet"))?;
+    let cache = std::path::Path::new("cache/items_game.txt");
+    let mut schema = Schema::load_or_download(cache, &url)?;
+    apply_localization(&mut schema);
+    Ok(schema)
+}
+
+/// Build the full sort plan from whatever is currently in the session.
+pub fn build(session: &mut Session) -> Result<Plan> {
+    session.load_backpack(std::time::Duration::from_secs(40))?;
+    let schema = load_schema(session)?;
+    let attrs = rules::AttrIds::from_schema(&schema);
+    let ruleset = rules::default_ruleset();
+    let mut notes = Vec::new();
+
+    let mut classified: Vec<rules::Classified> = session
+        .inv
+        .items
+        .iter()
+        .filter(|i| i.position > 0)
+        .map(|i| rules::classify(i, &schema, &attrs))
+        .collect();
+
+    // Items with no schema name, and defs whose backpack texture Valve never
+    // shipped: the community inventory fills in both name and icon_url.
+    // Cached to disk for 6h, so after the first run this is free.
+    let mut community_icons: HashMap<u64, String> = HashMap::new();
+    if std::env::var_os("TF2SORTER_NO_COMMUNITY").is_none() {
+        match crate::community::Names::fetch(session.inv.steam_id) {
+            Ok(names) => {
+                let mut patched = 0;
+                let mut icon_count = 0;
+                for c in classified.iter_mut() {
+                    let Some(e) = names.get(c.item.id) else { continue };
+                    let unknown = c
+                        .def
+                        .map(|d| d.item_class.is_empty() && d.item_name.is_empty())
+                        .unwrap_or(true);
+                    if unknown && !e.name.is_empty() {
+                        c.name = e.name.clone();
+                        if c.kind == Kind::Other {
+                            c.kind = match crate::community::kind_from_type(&e.kind) {
+                                Some("crate") => Kind::Crate,
+                                Some("tool") => Kind::Tool,
+                                Some("cosmetic") => Kind::Cosmetic,
+                                Some("weapon") => Kind::Weapon,
+                                _ => c.kind,
+                            };
+                        }
+                        patched += 1;
+                    }
+                    if !e.icon_url.is_empty() {
+                        // kept for every item: the UI falls back to it when the
+                        // VPK has no texture for this def (e.g. Mad Milk)
+                        community_icons.insert(c.item.id, e.icon_url.clone());
+                        icon_count += 1;
+                    }
+                }
+                if patched > 0 {
+                    notes.push(format!("named {patched} item(s) from the community inventory"));
+                }
+                if icon_count > 0 {
+                    notes.push(format!("{icon_count} item(s) using CDN icons"));
+                }
+            }
+            Err(e) => notes.push(format!("community inventory unavailable: {e}")),
+        }
+    }
+    let _ = &community_icons;
+
+    let mut order: Vec<usize> = (0..classified.len()).collect();
+    order.sort_by(|a, b| {
+        let ca = &classified[*a];
+        let cb = &classified[*b];
+        rules::class_rank(&ca.classes)
+            .cmp(&rules::class_rank(&cb.classes))
+            .then(rules::slot_rank(&ca.slot).cmp(&rules::slot_rank(&cb.slot)))
+            .then(ca.name.cmp(&cb.name))
+    });
+
+    let ordered_refs: Vec<&rules::Classified> = order.iter().map(|i| &classified[*i]).collect();
+    let assignment = ruleset.assign(&ordered_refs);
+
+    let names = ruleset.all_names();
+    let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); ruleset.categories.len() + 1];
+    for (pos, item_idx) in order.iter().enumerate() {
+        buckets[assignment[pos]].push(*item_idx);
+    }
+
+    let layout_order = [
+        "Crafting Weapons",
+        "Halloween",
+        "Strange & Killstreak",
+        "Warpaints",
+        "Cosmetics",
+        "Achievement",
+        "Tokens",
+        "Currency",
+        "Crates & Tools",
+        "Unsorted",
+        "Weapon Collection",
+    ];
+
+    let mut inputs: Vec<layout::CategoryInput> = Vec::new();
+    for name in layout_order {
+        let Some(idx) = names.iter().position(|n| n == name) else { continue };
+        let items: Vec<u64> = buckets[idx].iter().map(|i| classified[*i].item.id).collect();
+        inputs.push(layout::CategoryInput {
+            name: name.to_string(),
+            items,
+            start_page: if name == "Crafting Weapons" { Some(1) } else { None },
+            keep_together: name != "Crates & Tools",
+            trailing_gap: 0,
+            separator: None,
+        });
+    }
+
+    let layout_plan = layout::build(&inputs, session.inv.slots)?;
+    let desired: BTreeMap<u32, u64> =
+        layout_plan.placements.iter().map(|p| (p.slot, p.item)).collect();
+
+    let current: BTreeMap<u32, u64> = session
+        .inv
+        .items
+        .iter()
+        .filter(|i| i.position > 0)
+        .map(|i| (i.position, i.id))
+        .collect();
+
+    let moves = planner::plan(&current, &desired, session.inv.slots)?;
+    planner::simulate(&current, &moves, session.inv.slots)?;
+
+    let items = classified
+        .iter()
+        .map(|c| ItemView {
+            pos: c.item.position,
+            id: c.item.id,
+            defindex: c.item.def_index,
+            name: c.name.clone(),
+            quality: c.quality,
+            slot: c.slot.clone(),
+            class: if c.classes.is_empty() {
+                "all-class".to_string()
+            } else {
+                c.classes.join("+")
+            },
+            kind: c.kind,
+            halloween: c.halloween,
+            craftable: c.craftable,
+            tradable: c.tradable,
+            icon: c.def.map(|d| d.image_inventory.clone()).unwrap_or_default(),
+            icon_url: community_icons.get(&c.item.id).cloned().unwrap_or_default(),
+            desc: c.def.map(|d| schema.description(d)).unwrap_or_default(),
+        })
+        .collect();
+
+    let categories = layout_plan
+        .spans
+        .iter()
+        .map(|s| CategoryView {
+            name: s.name.clone(),
+            count: s.count,
+            start_page: s.start_page,
+            end_page: s.end_page,
+        })
+        .collect();
+
+    Ok(Plan {
+        steam_id: session.inv.steam_id,
+        slots: session.inv.slots,
+        pages: layout_plan.pages_used,
+        items,
+        categories,
+        desired,
+        moves,
+        notes,
+    })
+}
+
+/// Apply the plan: backup, batch, refresh, verify. Returns a human summary.
+pub fn apply(session: &mut Session, plan: &Plan) -> Result<String> {
+    let pre = crate::backup::save(std::path::Path::new("backups"), &session.inv)?;
+    let mut summary = format!("backup: {}\n", pre.display());
+
+    let mut sent = 0usize;
+    for chunk in plan.moves.chunks(50) {
+        session.move_many(chunk)?;
+        sent += chunk.len();
+        summary.push_str(&format!("sent {sent}/{}\n", plan.moves.len()));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+
+    session.settle(std::time::Duration::from_millis(1500), std::time::Duration::from_secs(15));
+    session.refresh(std::time::Duration::from_secs(30))?;
+
+    let mut ok = 0;
+    let mut wrong = Vec::new();
+    for (slot, id) in &plan.desired {
+        match session.item(*id) {
+            Some(item) if item.position == *slot => ok += 1,
+            Some(item) => wrong.push((*id, *slot, item.position)),
+            None => wrong.push((*id, *slot, 0)),
+        }
+    }
+    summary.push_str(&format!("verified {ok}/{} in place", plan.desired.len()));
+    if !wrong.is_empty() {
+        summary.push_str(&format!("\n{} item(s) did not land", wrong.len()));
+        for (id, want, got) in wrong.iter().take(5) {
+            summary.push_str(&format!("\n  {id}: wanted {want}, got {got}"));
+        }
+    }
+    Ok(summary)
+}
+
+/// TF2 quality colours, for the grid.
+pub fn quality_color(quality: u32) -> (u8, u8, u8) {
+    match quality {
+        0 | 6 => (178, 178, 178),   // normal / unique
+        1 => (77, 116, 85),         // genuine
+        3 => (71, 98, 145),         // vintage
+        5 => (134, 80, 172),        // unusual
+        7 => (56, 243, 171),        // haunted
+        9 => (112, 176, 74),        // community
+        11 => (207, 106, 50),       // strange
+        13 => (56, 178, 178),       // decorated weapon
+        14 => (170, 0, 0),          // collectors
+        _ => (140, 140, 140),
+    }
+}

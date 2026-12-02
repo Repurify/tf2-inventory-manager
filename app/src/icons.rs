@@ -1,0 +1,203 @@
+//! Backpack icons, decoded straight out of TF2's own VPK archives.
+//!
+//! `items_game.txt` gives each def an `image_inventory` path like
+//! `backpack/weapons/c_models/c_scattergun`; the matching texture lives at
+//! `materials/<path>.vtf` inside `tf2_textures_*.vpk`. Decoded RGBA8 is cached on
+//! disk so the second launch is instant.
+
+use crate::vpk::Vpk;
+use crate::vtf;
+use anyhow::Result;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+pub struct IconStore {
+    textures: Option<Vpk>,
+    cache_dir: PathBuf,
+}
+
+/// TF2's `tf/` directory, derived from the steam_api64.dll path.
+pub fn tf_dir() -> Option<PathBuf> {
+    let dll = PathBuf::from(crate::dll_path());
+    for anc in dll.ancestors() {
+        if anc
+            .file_name()
+            .map(|n| n.eq_ignore_ascii_case("Team Fortress 2"))
+            .unwrap_or(false)
+        {
+            return Some(anc.join("tf"));
+        }
+    }
+    None
+}
+
+impl IconStore {
+    pub fn new(tf_dir: &Path) -> Self {
+        let dir_vpk = tf_dir.join("tf2_textures_dir.vpk");
+        let textures = match Vpk::open(&dir_vpk) {
+            Ok(v) => {
+                eprintln!("[icons] {} entries in {}", v.len(), dir_vpk.display());
+                Some(v)
+            }
+            Err(e) => {
+                eprintln!("[icons] unavailable: {e:#}");
+                None
+            }
+        };
+        IconStore {
+            textures,
+            cache_dir: PathBuf::from("cache/icons"),
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.textures.is_some()
+    }
+
+    /// Does the textures VPK actually contain this backpack image?
+    pub fn has(&self, image_inventory: &str) -> bool {
+        match &self.textures {
+            Some(v) => v.contains(&format!("materials/{image_inventory}.vtf")),
+            None => false,
+        }
+    }
+
+    /// Load an icon from Steam's economy CDN (defs with no VPK texture).
+    pub fn load_url(&self, icon_url: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let key = url_key(icon_url);
+        let cache = self.cache_dir.join(format!("u_{key:016x}.rgba"));
+        if let Some(img) = read_cache(&cache) {
+            return Some(img);
+        }
+        let url = crate::community::icon_url_to_cdn(icon_url, 128);
+        let mut resp = ureq::get(&url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+            )
+            .call()
+            .ok()?;
+        let bytes = resp.body_mut().read_to_vec().ok()?;
+        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let rgba = img.into_raw();
+        write_cache(&cache, w, h, &rgba);
+        Some((w, h, rgba))
+    }
+
+    /// Load an icon by `image_inventory` path. Returns RGBA + dimensions.
+    pub fn load(&self, image_inventory: &str) -> Option<(u32, u32, Vec<u8>)> {
+        if image_inventory.is_empty() {
+            return None;
+        }
+        let safe = image_inventory.replace('/', "_");
+        let cache = self.cache_dir.join(format!("{safe}.rgba"));
+
+        if let Some(img) = read_cache(&cache) {
+            return Some(img);
+        }
+
+        let vpk = self.textures.as_ref()?;
+        let path = format!("materials/{image_inventory}.vtf");
+        let data = match vpk.read(&path) {
+            Ok(d) => d,
+            Err(_) => return None,
+        };
+        let img = match vtf::decode(&data) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("[icons] decode failed for {path}: {e:#}");
+                return None;
+            }
+        };
+
+        write_cache(&cache, img.width, img.height, &img.rgba);
+        Some((img.width, img.height, img.rgba))
+    }
+}
+
+fn read_cache(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() <= 8 {
+        return None;
+    }
+    let w = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let h = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let px = &bytes[8..];
+    if px.len() != (w as usize * h as usize * 4) {
+        return None;
+    }
+    Some((w, h, px.to_vec()))
+}
+
+fn write_cache(path: &Path, w: u32, h: u32, rgba: &[u8]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut out = Vec::with_capacity(rgba.len() + 8);
+    out.extend_from_slice(&w.to_le_bytes());
+    out.extend_from_slice(&h.to_le_bytes());
+    out.extend_from_slice(rgba);
+    let _ = std::fs::write(path, out);
+}
+
+/// Stable per-URL cache key, with the top bit set so it can never collide with
+/// a defindex.
+pub fn url_key(icon_url: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    icon_url.hash(&mut h);
+    h.finish() | (1 << 63)
+}
+
+pub struct IconRequest {
+    pub key: u64,
+    pub source: IconSource,
+}
+
+/// Where an icon comes from: the game's own VPKs, or Steam's economy CDN for
+/// defs Valve never shipped a backpack texture for.
+pub enum IconSource {
+    Vpk(String),
+    Url(String),
+}
+
+/// Worker: decodes icons off the UI thread and streams the pixels back.
+pub fn spawn_worker(
+    store: Arc<IconStore>,
+    rx: std::sync::mpsc::Receiver<IconRequest>,
+    tx: Sender<(u64, u32, u32, Vec<u8>)>,
+) {
+    std::thread::spawn(move || {
+        while let Ok(req) = rx.recv() {
+            let got = match &req.source {
+                IconSource::Vpk(path) => store.load(path),
+                IconSource::Url(url) => store.load_url(url),
+            };
+            if let Some((w, h, rgba)) = got {
+                if tx.send((req.key, w, h, rgba)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// Deduplicating request set shared with the UI.
+#[derive(Default)]
+pub struct Requested(pub Mutex<HashMap<u64, ()>>);
+
+impl Requested {
+    pub fn claim(&self, key: u64) -> bool {
+        let mut map = self.0.lock().unwrap();
+        if map.contains_key(&key) {
+            false
+        } else {
+            map.insert(key, ());
+            true
+        }
+    }
+}

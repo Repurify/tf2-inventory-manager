@@ -1,0 +1,91 @@
+# Where TF2 item data actually comes from
+
+## 1. The game's own schema file — authoritative per-definition data
+
+`items_game.txt` is the file the game itself loads. It is the only complete source for
+per-definition data: `item_class`, `item_slot`, `used_by_classes`, `craft_class`,
+`capabilities`, `static_attrs`, `tool` blocks, `holiday_restriction`, loot lists, paintkits.
+
+- The GC hands us the exact current URL in `CMsgUpdateItemSchema.items_game_url`
+  (`http://media.steampowered.com/apps/440/scripts/items/items_game.…txt`).
+- Mirror / history: `SteamDatabase/GameTracking-TF2` → `tf/scripts/items/items_game.txt`.
+- Parsed + localised dumps: `tsuza/tf2-item-schema` (VDF/JSON/XML, every language, auto-updated).
+
+**Two traps, both hit in this project:**
+
+1. **Prefabs live in their own top-level `"prefabs"` block.** `"items"` only holds defs.
+   Resolve prefabs against *both* maps or every `"prefab" "weapon_scattergun"` silently
+   resolves to nothing and the item looks empty.
+2. **`static_attrs` are per-definition, not per-item.** `"set supply crate series" "118"`
+   on a war paint case is a *static* attr in the def — it never appears in the econ item's
+   attribute list, so `attribute 187` is not a crate test. Read `static_attrs` from the def.
+
+Localisation: `tf/resource/tf_english.txt` is **UTF-16LE with a BOM**, `lang { Tokens { … } }`.
+Item `item_name` values are tokens (`#TF_Weapon_Scattergun`) — resolve them or ship raw keys.
+
+## 2. Steam Web API — same data, already flattened
+
+`IEconItems_440` (API key required, `https://api.steampowered.com/IEconItems_440/…`):
+
+| Endpoint | Gives |
+|---|---|
+| `GetSchemaItems/v1` | Every def **with prefabs already resolved**: `item_class`, `capabilities`, `attributes[]`, `used_by_classes`, `item_slot`, `tool`. Paginated, ≤1000 per call. |
+| `GetSchemaOverview/v1` | `qualities`, `originNames`, `attributes` table, `item_sets`, particle effects, kill-eater score types, `items_game_url` |
+| `GetPlayerItems/v1?steamid=` | The backpack with `defindex`, `quality`, `inventory` token, `attributes[]` (defindex + float value), `equipped` |
+| `GetSchemaURL/v1` | Just the current `items_game_url` |
+
+If an API key is available, `GetSchemaItems` is the cheapest way to get *correct*
+flat data — it is what `tf2-schema` (TF2Autobot) builds its lookup tables from.
+Without a key, `items_game.txt` + our own prefab resolver (what `app/src/schema.rs` does)
+produces the same thing, and avoids shipping a key.
+
+## 3. Reference implementations to copy behaviour from
+
+| Project | Language | What to take |
+|---|---|---|
+| `danocmx/tf2-schema` | Node | The industry-standard flattening + name rules; used by every bot |
+| `TF2Autobot/tf2-utils`, `tf2-backpack`, `tf2-item-format` | Node | SKU handling, name parsing edge cases, quality/killstreak rules |
+| `lemon4ksan/g-man-tf2` | Go | Documented attribute constants: `2025` killstreak tier, `2014` sheen, `2013` killstreaker, `2027` australium, `187` crate series, `1031` paint |
+| `Jengerer/jim` | C++ | GC protocol framing (see PHASE1-RESEARCH.md) |
+
+## 4. Per-item data (not in the schema)
+
+The econ item (`CSOEconItem`) is the only source for what a *specific* item is:
+
+- `inventory` — position token (bit 30 = new, low 16 bits = slot+1)
+- `quality`, `origin`, `flags`, `level`, `custom_name`
+- `attribute[]` — `def_index` + 4-byte value (paint, killstreak tier, crate series as
+  *applied at drop time*, spells, strange counters, unusual effect)
+- `equipped_state` — class/slot
+
+Anything static per defindex belongs in the schema; anything that varies per instance
+belongs on the item. Mixing those two up is the source of most classification bugs.
+
+## 5. When the schema has nothing at all
+
+Some defindexes in a real backpack do not exist in the current `items_game.txt` — removed
+items, paint cans, event leftovers. `def 45` resolves to literally nothing: no `item_name`,
+no `item_class`, no prefab. The schema cannot name them, by definition.
+
+For those, use the **public community inventory**, which the item server renders:
+
+```
+https://steamcommunity.com/inventory/<steamid64>/440/2?l=english&count=5000
+```
+
+It returns `assets[]` (`assetid` = the item ID we already have) and `descriptions[]`
+(`name`, `type`, `market_hash_name`, `icon_url`, `tradable`, `marketable`). Joining on
+`assetid` gives a display name and type for every item, including defs the local schema
+doesn't know. No API key needed while the inventory is public.
+
+That is the remaining gap in the current classifier: 50 of 475 items (22 distinct
+defindexes) land in "Unsorted" purely because `items_game.txt` has no entry for them.
+
+## 6. What this project uses
+
+- Schema: `items_game.txt` from the GC URL, cached at `app/cache/items_game.txt`,
+  parsed by `app/src/vdf.rs`, prefab-resolved by `app/src/schema.rs`.
+- Localisation: `tf_english.txt` from the local TF2 install (optional).
+- Per-item: the GC's SO cache (`CSOEconItem`), parsed in `app/src/inventory.rs`.
+- Attributes: resolved by **name** from the schema's `attributes` table at runtime
+  (`schema.attr("cannot trade")`), plus the documented constants above — never guessed.

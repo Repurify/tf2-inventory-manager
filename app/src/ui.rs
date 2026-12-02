@@ -1,0 +1,1677 @@
+//! Two-inventory editor: the live backpack on the left, an editable plan on the
+//! right. Nothing reaches Steam until Apply.
+//!
+//! Colours/metrics come from the game's own resources (see PHASE1-RESEARCH.md):
+//! panel #2E2B2A, quality colours from clientscheme.res.
+
+use crate::editor::{Editor, SortKey};
+use crate::icons::{IconRequest, IconStore, Requested};
+use crate::pipeline::{self, ItemView, Plan};
+use crate::rules::Kind;
+use eframe::egui;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+
+pub enum Command {
+    Reload,
+    Apply(BTreeMap<u32, u64>),
+}
+
+pub struct UiMsg {
+    pub plan: Option<Plan>,
+    pub log: Option<String>,
+    pub error: Option<String>,
+    /// true when this plan is the result of an Apply — the editor must be rebuilt
+    /// from it even if it still looked dirty, otherwise the "Apply N changes"
+    /// button never goes away and the confirm dialog loops.
+    pub applied: bool,
+}
+
+const PANEL_BG: (u8, u8, u8) = (46, 43, 42);
+const SLOT_BG: (u8, u8, u8) = (26, 24, 23);
+const SLOT_EMPTY: (u8, u8, u8) = (38, 35, 34);
+const COLS: u32 = 10;
+const ROWS: u32 = 5;
+// Slots are TF2's own size: backpackpanel.res sets item_backpack_offcenter_x -288
+// (grid 576 wide), xdelta 4, ydelta 3. 10 columns => (576 - 9*4)/10 = 54 px slots.
+const CELL_W: f32 = 54.0;
+const CELL_H: f32 = 54.0;
+const GAP: f32 = 4.0;
+const ROW_GAP: f32 = 3.0;
+const PER_PAGE: u32 = COLS * ROWS;
+
+/// TF2 quality colours, taken verbatim from the game's `resource/clientscheme.res`
+/// (`QualityColorNormal` .. `QualityColorPaintkitWeapon`). Ids are `tf2_enum::Quality`,
+/// so 6 = Unique (gold), 13 = Haunted, 15 = Decorated Weapon.
+fn quality_color(q: u32) -> egui::Color32 {
+    let (r, g, b) = match q {
+        0 => (178, 178, 178),  // Normal            QualityColorNormal
+        1 => (77, 116, 85),    // Genuine           QualityColorrarity1
+        2 => (141, 131, 75),   // rarity2           QualityColorrarity2
+        3 => (71, 98, 145),    // Vintage           QualityColorVintage
+        4 => (204, 204, 250),  // rarity3           QualityColorrarity3
+        5 => (134, 80, 172),   // Unusual           QualityColorrarity4
+        6 => (255, 215, 0),    // Unique            QualityColorUnique (gold)
+        7 => (112, 176, 74),   // Community         QualityColorCommunity
+        8 => (165, 15, 121),   // Valve             no scheme entry; developer magenta
+        9 => (112, 176, 74),   // Self-Made         QualityColorSelfMade
+        10 => (71, 98, 145),   // Customized        QualityColorCustomized
+        11 => (207, 106, 50),  // Strange           QualityColorStrange
+        12 => (134, 80, 172),  // Completed         QualityColorCompleted
+        13 => (56, 243, 171),  // Haunted           QualityColorHaunted
+        14 => (170, 0, 0),     // Collector's       QualityColorCollectors
+        15 => (250, 250, 250), // Decorated Weapon  QualityColorPaintkitWeapon
+        _ => (178, 178, 178),
+    };
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Offline UI preview: same window and painting, driven by a synthetic plan, so
+/// the grid can be checked without Steam or the GC.
+pub fn run_demo(plan: Plan) -> eframe::Result<()> {
+    let (_msg_tx, msg_rx) = channel::<UiMsg>();
+    let (cmd_tx, _cmd_rx) = channel::<Command>();
+    let store = Arc::new(IconStore::new(&crate::icons::tf_dir().unwrap_or_default()));
+    let (req_tx, req_rx) = channel::<IconRequest>();
+    let (icon_tx, icon_rx) = channel::<(u64, u32, u32, Vec<u8>)>();
+    crate::icons::spawn_worker(store.clone(), req_rx, icon_tx);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1500.0, 900.0])
+            .with_title("TF2 Inventory Manager (demo)")
+            .with_icon(app_icon()),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "TF2 Inventory Manager",
+        options,
+        Box::new(move |cc| {
+            let mut app = App::new(msg_rx, cmd_tx, req_tx, icon_rx, store.clone());
+            app.apply_theme(&cc.egui_ctx);
+            app.editor = Some(Editor::from_plan(&plan));
+            app.set_plan(plan.clone());
+            app.log = "demo layout — no GC session".into();
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+pub fn run() -> eframe::Result<()> {
+    let (msg_tx, msg_rx) = channel::<UiMsg>();
+    let (cmd_tx, cmd_rx) = channel::<Command>();
+    std::thread::spawn(move || worker(msg_tx, cmd_rx));
+
+    let store = Arc::new(IconStore::new(&crate::icons::tf_dir().unwrap_or_default()));
+    let (req_tx, req_rx) = channel::<IconRequest>();
+    let (icon_tx, icon_rx) = channel::<(u64, u32, u32, Vec<u8>)>();
+    crate::icons::spawn_worker(store.clone(), req_rx, icon_tx);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1500.0, 900.0])
+            .with_title("TF2 Inventory Manager")
+            .with_icon(app_icon()),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "TF2 Inventory Manager",
+        options,
+        Box::new(move |cc| {
+            let mut app = App::new(msg_rx, cmd_tx, req_tx, icon_rx, store.clone());
+            app.apply_theme(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+fn worker(tx: Sender<UiMsg>, rx: Receiver<Command>) {
+    let mut session = loop {
+        match crate::session::Session::open(&crate::dll_path()) {
+            Ok(s) => break s,
+            Err(e) => {
+                let _ = tx.send(UiMsg {
+                    plan: None,
+                    log: Some(format!(
+                        "waiting for the GC... ({e:#}). Steam must be running and TF2 closed."
+                    )),
+                    error: None,
+                    applied: false,
+                });
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+        }
+    };
+
+    let mut pending_log: Option<String> = None;
+    let mut applied = false;
+    loop {
+        let built = pipeline::build(&mut session);
+        match built {
+            Ok(plan) => {
+                let _ = tx.send(UiMsg {
+                    plan: Some(plan.clone()),
+                    log: pending_log.take(),
+                    error: None,
+                    applied,
+                });
+                applied = false;
+                match rx.recv() {
+                    Ok(Command::Apply(desired)) => {
+                        let current: BTreeMap<u32, u64> = plan
+                            .items
+                            .iter()
+                            .filter(|i| i.pos > 0)
+                            .map(|i| (i.pos, i.id))
+                            .collect();
+                        let result = crate::planner::plan(&current, &desired, plan.slots)
+                            .and_then(|moves| {
+                                let mut p = plan.clone();
+                                p.moves = moves;
+                                p.desired = desired.clone();
+                                pipeline::apply(&mut session, &p)
+                            });
+                        pending_log = Some(match result {
+                            Ok(s) => s,
+                            Err(e) => format!("apply failed: {e:#}"),
+                        });
+                        applied = true;
+                    }
+                    Ok(Command::Reload) => {}
+                    Err(_) => return,
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(UiMsg {
+                    plan: None,
+                    log: pending_log.take(),
+                    error: Some(format!("{e:#}")),
+                    applied: false,
+                });
+                if rx.recv().is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ filters
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Current,
+    Planned,
+}
+
+/// A quality filter. `None` means "any quality"; anything else is a specific quality id.
+///
+/// The dropdown is built from the qualities actually present in the loaded backpack
+/// (`App::qualities`), so a bag with Collector's or Decorated items can filter for them
+/// instead of being limited to a hardcoded shortlist.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct QualityFilter {
+    pub id: Option<u32>,
+}
+
+impl QualityFilter {
+    fn any() -> Self {
+        Self { id: None }
+    }
+
+    fn test(self, q: u32) -> bool {
+        self.id.map_or(true, |want| q == want)
+    }
+
+    /// Filter rows for the dropdown: "any" first, then every quality the bag contains.
+    pub fn options(present: &[u32]) -> Vec<QualityFilter> {
+        let mut out = vec![QualityFilter::any()];
+        out.extend(present.iter().map(|q| QualityFilter { id: Some(*q) }));
+        out
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.id {
+            None => "ANY QUALITY",
+            Some(q) => quality_label(q),
+        }
+    }
+}
+
+/// Quality names by id, in `tf2_enum::Quality` order.
+pub fn quality_label(id: u32) -> &'static str {
+    match id {
+        0 => "NORMAL",
+        1 => "GENUINE",
+        2 => "UNUSED 2",   // schema key `rarity2` - no item carries it
+        3 => "VINTAGE",
+        4 => "UNUSED 3",   // schema key `rarity3` - no item carries it
+        5 => "UNUSUAL",
+        6 => "UNIQUE",
+        7 => "COMMUNITY",
+        8 => "VALVE",
+        9 => "SELF-MADE",
+        10 => "CUSTOMIZED",
+        11 => "STRANGE",
+        12 => "COMPLETED",
+        13 => "HAUNTED",
+        14 => "COLLECTOR'S",
+        15 => "DECORATED",
+        _ => "OTHER",
+    }
+}
+
+#[derive(Clone)]
+struct Filters {
+    text: String,
+    quality: QualityFilter,
+    kind: usize,
+    class: usize,
+    craftable_only: bool,
+    tradable_only: bool,
+    halloween_only: bool,
+    /// draw the item's quality colour as a frame (TF2 cl_showbackpackrarities)
+    rarity: bool,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Filters {
+            text: String::new(),
+            quality: QualityFilter::any(),
+            kind: 0,
+            class: 0,
+            craftable_only: false,
+            tradable_only: false,
+            halloween_only: false,
+            rarity: true,
+        }
+    }
+}
+
+const CLASSES: [&str; 10] = [
+    "any class", "scout", "soldier", "pyro", "demoman", "heavy", "engineer", "medic", "sniper", "spy",
+];
+
+impl Filters {
+    fn matches(&self, i: &ItemView) -> bool {
+        let text = self.text.to_lowercase();
+        if !text.is_empty() && !i.name.to_lowercase().contains(&text) {
+            return false;
+        }
+        if !self.quality.test(i.quality) {
+            return false;
+        }
+        let kind_ok = match self.kind {
+            0 => true,
+            1 => i.kind == Kind::Weapon,
+            2 => i.kind == Kind::Cosmetic,
+            3 => i.kind == Kind::Crate,
+            4 => i.kind == Kind::Tool,
+            _ => i.kind == Kind::Other,
+        };
+        if !kind_ok {
+            return false;
+        }
+        if self.class > 0 && !i.class.to_lowercase().contains(CLASSES[self.class]) {
+            return false;
+        }
+        if self.craftable_only && !i.craftable {
+            return false;
+        }
+        if self.tradable_only && !i.tradable {
+            return false;
+        }
+        if self.halloween_only && !i.halloween {
+            return false;
+        }
+        true
+    }
+}
+
+// --------------------------------------------------------------------- app
+
+struct App {
+    qualities: Vec<u32>,
+    rx: Receiver<UiMsg>,
+    tx: Sender<Command>,
+    req_tx: Sender<IconRequest>,
+    icon_rx: Receiver<(u64, u32, u32, Vec<u8>)>,
+    store: Arc<IconStore>,
+    requested: Arc<Requested>,
+    textures: HashMap<u64, egui::TextureHandle>,
+
+    plan: Option<Plan>,
+    editor: Option<Editor>,
+    tab: Tab,
+    page_live: u32,
+    page_plan: u32,
+    log: String,
+    error: Option<String>,
+    confirming: bool,
+    /// an Apply is in flight — the button is disabled until the worker replies
+    applying: bool,
+    /// page button under the cursor while dragging, and when it was entered
+    page_hover: Option<(u32, f64)>,
+    filters: Filters,
+    dest_page: u32,
+    sort_desc: bool,
+    message: String,
+}
+
+impl App {
+    fn new(
+        rx: Receiver<UiMsg>,
+        tx: Sender<Command>,
+        req_tx: Sender<IconRequest>,
+        icon_rx: Receiver<(u64, u32, u32, Vec<u8>)>,
+        store: Arc<IconStore>,
+    ) -> Self {
+        App {
+            rx,
+            tx,
+            req_tx,
+            icon_rx,
+            store,
+            requested: Arc::new(Requested::default()),
+            textures: HashMap::new(),
+            plan: None,
+            qualities: Vec::new(),
+            editor: None,
+            tab: Tab::Planned,
+            page_live: 1,
+            page_plan: 1,
+            log: "connecting to the GC...".into(),
+            error: None,
+            confirming: false,
+            applying: false,
+            page_hover: None,
+            filters: Filters::default(),
+            dest_page: 3,
+            sort_desc: false,
+            message: String::new(),
+        }
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        // JIM ships the real TF2 Build font; use it for the whole UI.
+        let mut fonts = egui::FontDefinitions::default();
+        if std::env::var_os("TF2SORTER_NO_FONT").is_none() {
+            // tf2build-fixed.ttf is the same face with every glyph re-emitted by
+            // pathops (no self-intersections, no stale hinting), which is what
+            // stops the W losing a stroke at UI sizes.
+            let data = load_font();
+            if let Ok(bytes) = data {
+                fonts.font_data.insert(
+                    "tf2build".to_owned(),
+                    std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+                );
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    if let Some(f) = fonts.families.get_mut(&family) {
+                        f.insert(0, "tf2build".to_owned());
+                    }
+                }
+            }
+        }
+        ctx.set_fonts(fonts);
+        ctx.set_zoom_factor(1.15);
+
+        let mut v = egui::Visuals::dark();
+        v.panel_fill = egui::Color32::from_rgb(PANEL_BG.0, PANEL_BG.1, PANEL_BG.2);
+        v.window_fill = v.panel_fill;
+        v.extreme_bg_color = egui::Color32::from_rgb(22, 20, 19);
+        ctx.set_visuals(v);
+    }
+
+    /// Install a plan and everything derived from it.
+    ///
+    /// The quality filter menu is built from `qualities`, so it must be refreshed wherever a
+    /// plan arrives - both the live worker (via `poll`) and the demo (which used to assign
+    /// `self.plan` directly, leaving the menu empty).
+    fn set_plan(&mut self, plan: Plan) {
+        self.qualities = distinct_qualities(&plan.items);
+        self.plan = Some(plan);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(msg) => {
+                    // any reply means the worker is done with us
+                    self.applying = false;
+                    if let Some(plan) = msg.plan {
+                        // a plan that came back from Apply is the new truth: rebuild
+                        // the editor even if it was dirty, or the Apply button (and
+                        // its confirm dialog) never goes away
+                        let rebuild = msg.applied || !self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
+                        let pages = (plan.slots / PER_PAGE).max(plan.pages).max(1);
+                        self.page_plan = self.page_plan.clamp(1, pages);
+                        if rebuild {
+                            self.editor = Some(Editor::from_plan(&plan));
+                        }
+                        self.set_plan(plan);
+                        self.error = None;
+                        self.log = "ready".into();
+                    }
+                    if let Some(l) = msg.log {
+                        self.log = l;
+                    }
+                    if msg.error.is_some() {
+                        self.error = msg.error;
+                        self.log = "error".into();
+                    }
+                }
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+
+        loop {
+            match self.icon_rx.try_recv() {
+                Ok((key, w, h, rgba)) => {
+                    let img =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    let tex =
+                        ctx.load_texture(format!("icon_{key}"), img, egui::TextureOptions::LINEAR);
+                    self.textures.insert(key, tex);
+                    ctx.request_repaint();
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// Where this item's icon comes from: the VPK when Valve shipped a texture,
+    /// otherwise Steam's CDN.
+    fn icon_key(store: &IconStore, it: &ItemView) -> Option<(u64, crate::icons::IconSource)> {
+        let vpk_ok = !it.icon.is_empty() && store.has(&it.icon);
+        if vpk_ok {
+            Some((it.defindex as u64, crate::icons::IconSource::Vpk(it.icon.clone())))
+        } else if !it.icon_url.is_empty() {
+            Some((
+                crate::icons::url_key(&it.icon_url),
+                crate::icons::IconSource::Url(it.icon_url.clone()),
+            ))
+        } else if !it.icon.is_empty() {
+            // no CDN entry either — try the VPK anyway
+            Some((it.defindex as u64, crate::icons::IconSource::Vpk(it.icon.clone())))
+        } else {
+            None
+        }
+    }
+
+    fn tex(&self, it: &ItemView) -> Option<&egui::TextureHandle> {
+        Self::icon_key(&self.store, it).and_then(|(k, _)| self.textures.get(&k))
+    }
+
+    fn want_icons(&mut self, wanted: Vec<(u64, crate::icons::IconSource)>) {
+        for (key, source) in wanted {
+            if self.textures.contains_key(&key) || !self.requested.claim(key) {
+                continue;
+            }
+            let _ = self.req_tx.send(IconRequest { key, source });
+        }
+    }
+}
+
+// ------------------------------------------------------------ cell painting
+
+/// TF2's page selector, from CBackpackPanel::PerformLayout and the
+/// backpackpanel.res keys: page_button_per_row 20, x/y delta 3, height 13,
+/// bar width = 2*|item_xpos_offcenter_a| (i.e. the item grid width).
+/// Prev/Next are commented out in the .res — Valve replaced them with numbered
+/// buttons in the April 1 2014 patch.
+///
+/// Text colour encodes occupancy (SetPageButtonTextColorBasedOnContents):
+///   empty -> TanDarker, partial -> (170,161,137), full -> TanLight,
+///   current page background -> TFOrange (145,73,59).
+
+
+/// Every distinct quality in a bag, ascending. The quality filter menu is built from this,
+/// so it always offers exactly the qualities the loaded backpack contains.
+pub fn distinct_qualities(items: &[crate::pipeline::ItemView]) -> Vec<u32> {
+    let mut q: Vec<u32> = items.iter().map(|i| i.quality).collect();
+    q.sort_unstable();
+    q.dedup();
+    q
+}
+
+/// Page-strip layout: how many buttons per row and how many rows.
+///
+/// TF2 shows at most 20 page buttons per row, and rows are kept **even** - 80 pages is
+/// 4 rows of 20, never 27/27/26. So: cap at 20 (or whatever fits at the minimum button
+/// width), then prefer the largest per-row count that divides the page count exactly;
+/// only fall back to a balanced split when the count is prime-ish.
+fn pager_layout(pages: u32, width: f32) -> (usize, usize) {
+    const GAP: f32 = 3.0;
+    const MIN_W: f32 = 34.0;
+    const MAX_PER_ROW: usize = 20;
+
+    let total = pages.max(1) as usize;
+    let fit = (((width + GAP) / (MIN_W + GAP)).floor() as usize).max(1);
+    let cap = fit.min(MAX_PER_ROW);
+    if total <= cap {
+        return (total.max(1), 1);
+    }
+    let rows_wanted = total.div_ceil(cap).max(1);
+    let balanced = total.div_ceil(rows_wanted).max(1);
+    let per_row = (balanced..=cap)
+        .rev()
+        .find(|n| total % n == 0)
+        .unwrap_or(balanced);
+    (per_row, total.div_ceil(per_row).max(1))
+}
+
+fn pager(ui: &mut egui::Ui, page: &mut u32, pages: u32, occ: &[u32], width: f32, pad_x: f32) -> Option<u32> {
+    const GAP: f32 = 3.0;
+    const H: f32 = 16.0;
+    let mut hovered = None;
+
+    let total = pages as usize;
+    let (per_row, rows) = pager_layout(pages, width);
+    for row in 0..rows {
+        let start = row * per_row;
+        let count = total.saturating_sub(start).min(per_row);
+        if count == 0 {
+            continue;
+        }
+        let w = (width - GAP * (count.saturating_sub(1)) as f32) / count as f32;
+        ui.horizontal(|ui| {
+            ui.add_space(pad_x);
+            ui.spacing_mut().item_spacing.x = GAP;
+            for i in 0..count {
+                let idx = start + i;
+                let p = (idx + 1) as u32;
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(w, H), egui::Sense::click());
+                let selected = p == *page;
+                let n = occ.get(idx).copied().unwrap_or(0);
+
+                let bg = if selected {
+                    egui::Color32::from_rgb(145, 73, 59)
+                } else if resp.contains_pointer() {
+                    egui::Color32::from_rgb(58, 53, 50)
+                } else {
+                    egui::Color32::from_rgb(28, 26, 25)
+                };
+                ui.painter()
+                    .rect_filled(rect, egui::CornerRadius::same(2), bg);
+
+                let text_color = if n == 0 {
+                    egui::Color32::from_rgb(118, 110, 90)
+                } else if n >= crate::editor::SLOTS_PER_PAGE {
+                    egui::Color32::from_rgb(235, 226, 202)
+                } else {
+                    egui::Color32::from_rgb(170, 161, 137)
+                };
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{p}"),
+                    egui::FontId::proportional(10.0),
+                    text_color,
+                );
+                if resp.contains_pointer() {
+                    hovered = Some(p);
+                }
+                if resp.clicked() {
+                    *page = p;
+                }
+                if n > 0 {
+                    resp.on_hover_text(format!("{n} items"));
+                }
+            }
+        });
+    }
+    hovered
+}
+
+/// TF2-style item tooltip: quality-coloured name, type line, description and
+/// the craftable/tradable flags. Used by both panels so the live backpack is
+/// readable too.
+fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(&it.name)
+                .strong()
+                .size(13.0)
+                .color(quality_color(it.quality)),
+        );
+    });
+    ui.label(
+        egui::RichText::new(format!("{} - {} - slot {}", it.class, it.slot, slot))
+            .size(9.0)
+            .color(egui::Color32::from_rgb(170, 161, 137)),
+    );
+    if !it.desc.is_empty() {
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(&it.desc)
+                .size(9.5)
+                .color(egui::Color32::from_rgb(235, 226, 202)),
+        );
+    }
+    ui.add_space(2.0);
+    let mut flags = Vec::new();
+    if it.craftable {
+        flags.push("craftable");
+    } else {
+        flags.push("not craftable");
+    }
+    flags.push(if it.tradable { "tradable" } else { "not tradable" });
+    ui.label(
+        egui::RichText::new(flags.join(" - "))
+            .size(9.0)
+            .color(egui::Color32::from_rgb(150, 142, 122)),
+    );
+}
+
+/// Shorten an item name to the cell width, preferring a word boundary.
+fn fit_label(painter: &egui::Painter, max_w: f32, text: &str, size: f32) -> String {
+    let font = egui::FontId::proportional(size);
+    let width = |s: &str| {
+        painter
+            .layout_no_wrap(s.to_owned(), font.clone(), egui::Color32::WHITE)
+            .rect
+            .width()
+    };
+    if width(text) <= max_w {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = chars[..mid].iter().collect::<String>() + "..";
+        if width(&candidate) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 {
+        return "..".to_string();
+    }
+    let mut s: String = chars[..lo].iter().collect();
+    if let Some(pos) = s.rfind(' ') {
+        if pos * 2 >= lo {
+            s.truncate(pos);
+        }
+    }
+    format!("{}..", s.trim_end_matches([' ', ',', '.', '-']))
+}
+
+/// Visual state of one backpack cell, mirroring TF2's own slot states.
+#[derive(Clone, Copy, Default)]
+struct CellState {
+    selected: bool,
+    hovered: bool,
+    /// filtered out by the current search/filter — TF2 greys these
+    dim: bool,
+    show_rarity: bool,
+}
+
+fn paint_cell(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    item: Option<&ItemView>,
+    tex: Option<&egui::TextureHandle>,
+    state: CellState,
+    label_px: f32,
+) {
+    // TF2's backpack slot: near-black well, brightening on hover, and a warm
+    // cream frame + tint for the selection (BackpackItemSelectedBorder).
+    let mut bg = if item.is_some() { SLOT_BG } else { SLOT_EMPTY };
+    if state.hovered && item.is_some() {
+        bg = (bg.0 + 22, bg.1 + 20, bg.2 + 18);
+    }
+    if state.selected {
+        bg = (58, 52, 43);
+    }
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(2),
+        egui::Color32::from_rgb(bg.0, bg.1, bg.2),
+    );
+
+    if let Some(it) = item {
+        // A slot that the current filter excludes is dimmed as a whole in TF2: the icon,
+        // the label *and* the quality tint/border. Only fading the icon left bright gold
+        // Unique borders on filtered-out cosmetics, which read as if they still matched.
+        let rarity = quality_color(it.quality);
+        let rarity = if state.dim {
+            let fade = |c: u8, b: u8| ((c as u32 * 26 + b as u32 * 74) / 100) as u8;
+            egui::Color32::from_rgb(fade(rarity.r(), bg.0), fade(rarity.g(), bg.1), fade(rarity.b(), bg.2))
+        } else {
+            rarity
+        };
+        if state.show_rarity {
+            // TF2's rarity borders tint the whole slot, not just an outline
+            let q = rarity;
+            let mix = |c: u8, qc: u8| ((c as u16 * 94 + qc as u16 * 10) / 104) as u8;
+            painter.rect_filled(
+                rect,
+                egui::CornerRadius::same(2),
+                egui::Color32::from_rgb(mix(bg.0, q.r()), mix(bg.1, q.g()), mix(bg.2, q.b())),
+            );
+        }
+        if let Some(t) = tex {
+            let side = rect.height() - 14.0;
+            let icon_rect = egui::Rect::from_center_size(
+                egui::pos2(rect.center().x, rect.top() + 3.0 + side / 2.0),
+                egui::vec2(side, side),
+            );
+            let tint = if state.dim {
+                egui::Color32::from_gray(70)
+            } else if state.hovered || state.selected {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_gray(232)
+            };
+            painter.image(
+                t.id(),
+                icon_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                tint,
+            );
+        }
+        if state.show_rarity && !state.selected {
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(2),
+                egui::Stroke::new(2.0, rarity),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let name = fit_label(painter, rect.width() - 8.0, &it.name, label_px);
+        let text_color = if state.dim {
+            egui::Color32::from_rgb(96, 92, 85)
+        } else if state.selected {
+            egui::Color32::from_rgb(252, 246, 224)
+        } else {
+            egui::Color32::from_rgb(210, 204, 192)
+        };
+        painter.text(
+            egui::pos2(rect.center().x + 1.0, rect.bottom() - 1.0),
+            egui::Align2::CENTER_BOTTOM,
+            &name,
+            egui::FontId::proportional(label_px),
+            egui::Color32::from_black_alpha(150),
+        );
+        painter.text(
+            egui::pos2(rect.center().x, rect.bottom() - 2.0),
+            egui::Align2::CENTER_BOTTOM,
+            name,
+            egui::FontId::proportional(label_px),
+            text_color,
+        );
+    }
+
+    if state.hovered && !state.selected {
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(2),
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 110, 92)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    if state.selected {
+        // soft outer glow, then the crisp cream frame — the two-layer look the
+        // game's BackpackItemSelectedBorder gives a picked-up slot
+        painter.rect_stroke(
+            rect.expand(2.0),
+            egui::CornerRadius::same(3),
+            egui::Stroke::new(3.0, egui::Color32::from_rgba_unmultiplied(250, 242, 214, 70)),
+            egui::StrokeKind::Outside,
+        );
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            egui::CornerRadius::same(2),
+            egui::Stroke::new(2.0, egui::Color32::from_rgb(250, 242, 214)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+
+/// Write egui's live font atlas and per-glyph cell stats to disk (debug switch
+/// `TF2VP_DUMP_ATLAS=1`). Used to tell a bad rasterised cell apart from bad UVs.
+fn dump_font_atlas(ctx: &egui::Context) {
+    use std::io::Write;
+
+    // allocate the cells we want to inspect (layout does the rasterising)
+    let mut galleys = Vec::new();
+    for (label, px) in [("weapon", 9.0f32), ("weapon", 11.0), ("weapon", 12.0), ("weapon", 13.0), ("weapon", 14.0), ("weapon", 15.0), ("WEAPON", 14.0)] {
+        let g = ctx.fonts(|f| {
+            f.layout_no_wrap(label.to_owned(), egui::FontId::proportional(px), egui::Color32::WHITE)
+        });
+        galleys.push((format!("{label}@{px}"), g));
+    }
+
+    let img = ctx.fonts(|f| f.image());
+    let (w, h) = (img.size[0], img.size[1]);
+
+    let mut out = image::GrayImage::new(w as u32, h as u32);
+    for y in 0..h {
+        for x in 0..w {
+            let v = (img.pixels[y * w + x].clamp(0.0, 1.0) * 255.0) as u8;
+            out.put_pixel(x as u32, y as u32, image::Luma([v]));
+        }
+    }
+    let _ = out.save("atlas_live.png");
+
+    let Ok(mut f) = std::fs::File::create("atlas_glyphs.txt") else { return };
+    let _ = writeln!(f, "atlas {w}x{h}  pixels_per_point={}", ctx.pixels_per_point());
+    for (label, g) in &galleys {
+        let _ = writeln!(f, "
+{label}  galley {:.1}x{:.1}", g.size().x, g.size().y);
+        for row in &g.rows {
+            for gl in &row.glyphs {
+                let (x0, y0) = (gl.uv_rect.min[0] as usize, gl.uv_rect.min[1] as usize);
+                let (x1, y1) = (gl.uv_rect.max[0] as usize, gl.uv_rect.max[1] as usize);
+                let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+                let mut touched = 0usize;
+                let mut mean = 0.0f32;
+                for y in y0..y1.min(h) {
+                    for x in x0..x1.min(w) {
+                        let v = img.pixels[y * w + x];
+                        mean += v;
+                        if v > 0.05 {
+                            touched += 1;
+                        }
+                    }
+                }
+                let area = (cw * ch).max(1) as f32;
+                let _ = writeln!(
+                    f,
+                    "  '{}' cell ({x0},{y0})-({x1},{y1}) {cw}x{ch}  size={:.1}x{:.1}  adv={:.1}  touched {:.0}%  mean {:.2}",
+                    gl.chr, gl.uv_rect.size.x, gl.uv_rect.size.y, gl.advance_width,
+                    touched as f32 / area * 100.0, mean / area
+                );
+            }
+        }
+    }
+}
+
+
+/// One row of a combo popup.
+///
+/// Painted directly instead of via `SelectableLabel`: that widget lays the text out through
+/// `WidgetText::into_galley` inside the popup's layer, and the TF2 Build W comes out as a
+/// filled block there. `Painter::text` takes the same path as a plain label, which renders
+/// the W correctly, so the row is drawn by hand.
+fn popup_row(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    let height = 16.0;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::click(),
+    );
+    if selected {
+        ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(145, 73, 59));
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(58, 52, 48));
+    }
+    let color = if selected {
+        egui::Color32::from_rgb(255, 246, 226)
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.painter().text(
+        rect.left_center() + egui::vec2(5.0, 0.0),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        color,
+    );
+    resp.clicked()
+}
+
+
+
+/// Window / taskbar icon, embedded at build time from `assets/icon-256.png`.
+fn app_icon() -> egui::IconData {
+    const PNG: &[u8] = include_bytes!("../../assets/icon-256.png");
+    match image::load_from_memory(PNG) {
+        Ok(img) => {
+            let img = img.to_rgba8();
+            let (width, height) = img.dimensions();
+            egui::IconData { rgba: img.into_raw(), width, height }
+        }
+        Err(_) => egui::IconData { rgba: vec![0; 4], width: 1, height: 1 },
+    }
+}
+
+/// The UI typeface, looked up from the repo root or from `app/` (where `cargo run` starts).
+/// Falls back to egui's own font when `assets/` is absent.
+fn load_font() -> std::io::Result<Vec<u8>> {
+    let mut last = None;
+    for root in ["assets", "../assets"] {
+        for name in ["tf2build-fixed.ttf", "tf2build-clean.ttf", "tf2build.ttf"] {
+            match std::fs::read(format!("{root}/{name}")) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) => last = Some(e),
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no font in assets/")))
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll(ctx);
+        {
+            // one-shot font atlas dump, only when explicitly asked for
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static FRAME: AtomicU32 = AtomicU32::new(0);
+            if FRAME.fetch_add(1, Ordering::Relaxed) == 4
+                && std::env::var_os("TF2VP_DUMP_ATLAS").is_some()
+            {
+                dump_font_atlas(ctx);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+
+        // ---------- header
+        egui::TopBottomPanel::top("top")
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(22, 20, 19)).inner_margin(5.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("TF2 INVENTORY MANAGER")
+                            .strong()
+                            .size(14.0)
+                            .color(egui::Color32::from_rgb(235, 226, 208)),
+                    );
+                    ui.separator();
+                    if let Some(p) = &self.plan {
+                        ui.label(format!("{} items - {} slots - {} pages", p.items.len(), p.slots, p.pages));
+                    }
+                    if let Some(e) = &self.editor {
+                        ui.separator();
+                        ui.label(format!("{} selected", e.selection.len()));
+                        if e.is_dirty() {
+                            ui.label(
+                                egui::RichText::new(format!("* {} changes unsaved", e.diff().len()))
+                                    .color(egui::Color32::from_rgb(255, 200, 120)),
+                            );
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Reload").clicked() {
+                            let _ = self.tx.send(Command::Reload);
+                            self.log = "reloading...".into();
+                        }
+                        ui.label(egui::RichText::new(&self.message).size(11.0).weak());
+                    });
+                });
+            });
+
+        // ---------- filter / action bar
+        egui::TopBottomPanel::bottom("bottom")
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(34, 31, 30)).inner_margin(6.0))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("FILTER").size(10.0).weak());
+                    ui.add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut self.filters.text).hint_text("name"));
+
+                    let qualities = self.qualities.clone();
+                    egui::ComboBox::from_id_salt("q")
+                        .width(110.0)
+                        .selected_text(egui::RichText::new(self.filters.quality.label()).size(11.0))
+                        .show_ui(ui, |ui| {
+                            for f in QualityFilter::options(&qualities) {
+                                if popup_row(ui, self.filters.quality == f, f.label()) {
+                                    self.filters.quality = f;
+                                }
+                            }
+                        });
+
+                    egui::ComboBox::from_id_salt("k")
+                        .width(95.0)
+                        .selected_text(egui::RichText::new(["ANY KIND", "WEAPON", "COSMETIC", "CRATE", "TOOL", "OTHER"][self.filters.kind]).size(11.0))
+                        .show_ui(ui, |ui| {
+                            for (i, s) in ["ANY KIND", "WEAPON", "COSMETIC", "CRATE", "TOOL", "OTHER"].iter().enumerate() {
+                                if popup_row(ui, self.filters.kind == i, s) {
+                                    self.filters.kind = i;
+                                }
+                            }
+                        });
+
+                    egui::ComboBox::from_id_salt("c")
+                        .width(95.0)
+                        .selected_text(egui::RichText::new(CLASSES[self.filters.class].to_uppercase()).size(11.0))
+                        .show_ui(ui, |ui| {
+                            for (i, s) in CLASSES.iter().enumerate() {
+                                let label = s.to_uppercase();
+                                if popup_row(ui, self.filters.class == i, &label) {
+                                    self.filters.class = i;
+                                }
+                            }
+                        });
+
+                    ui.checkbox(&mut self.filters.craftable_only, "craftable");
+                    ui.checkbox(&mut self.filters.tradable_only, "tradable");
+                    ui.checkbox(&mut self.filters.halloween_only, "holiday");
+                    ui.checkbox(&mut self.filters.rarity, "rarity borders");
+
+                    ui.separator();
+                    // The button selects whatever passes the filters above, so name it after
+                    // what it will actually do: with no filters that is every item.
+                    let filtered = !self.filters.text.is_empty()
+                        || self.filters.quality.id.is_some()
+                        || self.filters.kind != 0
+                        || self.filters.class != 0
+                        || self.filters.craftable_only
+                        || self.filters.tradable_only
+                        || self.filters.halloween_only;
+                    let matching = self
+                        .plan
+                        .as_ref()
+                        .map(|p| p.items.iter().filter(|i| self.filters.matches(i)).count())
+                        .unwrap_or(0);
+                    let select_label = if filtered {
+                        format!("Select matching ({matching})")
+                    } else {
+                        format!("Select all ({matching})")
+                    };
+                    if ui.button(select_label).clicked() {
+                        if let (Some(e), Some(_)) = (&mut self.editor, &self.plan) {
+                            let f = self.filters.clone();
+                            e.select_where(|i| f.matches(i));
+                            self.message = format!("{} selected", e.selection.len());
+                        }
+                    }
+                    if ui.button("Clear").clicked() {
+                        if let Some(e) = &mut self.editor {
+                            e.clear_selection();
+                        }
+                    }
+                });
+
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    let has_sel = self
+                        .editor
+                        .as_ref()
+                        .map(|e| !e.selection.is_empty())
+                        .unwrap_or(false);
+                    ui.label(egui::RichText::new("MOVE SELECTION").size(10.0).weak());
+                    let total_pages = (self.plan.as_ref().map(|p| p.slots).unwrap_or(4000) / 50).max(1);
+                    ui.add_enabled(
+                        has_sel,
+                        egui::DragValue::new(&mut self.dest_page).range(1..=total_pages).speed(0.1),
+                    );
+                    if ui
+                        .add_enabled(has_sel, egui::Button::new("TO PAGE"))
+                        .on_hover_text("move the selected items to the page in the box on the left")
+                        .clicked()
+                    {
+                        if let Some(e) = &mut self.editor {
+                            let p = self.dest_page;
+                            e.move_selection_to_page(p);
+                            self.message = format!("moved {} item(s) to page {p}", e.selection.len());
+                            self.page_plan = p;
+                        }
+                    }
+                    if ui
+                        .add_enabled(!has_sel, egui::Button::new("COMPACT BAG"))
+                        .on_hover_text("pull every item forward so there are no gaps")
+                        .clicked()
+                    {
+                        if let Some(e) = &mut self.editor {
+                            let n = e.compact();
+                            self.message = format!("compacted {n} item(s) to the front");
+                        }
+                    }
+                    ui.separator();
+                    let sort_all = !has_sel;
+                    if ui
+                        .button(if sort_all { "Sort all class > slot > name" } else { "Sort class > slot > name" })
+                        .on_hover_text(if sort_all {
+                            "sort the whole bag (nothing selected)"
+                        } else {
+                            "sort the selection in place"
+                        })
+                        .clicked()
+                    {
+                        if let Some(e) = &mut self.editor {
+                            if sort_all {
+                                e.sort_all(&[SortKey::ClassSlotName], self.sort_desc);
+                            } else {
+                                e.sort_selection(&[SortKey::ClassSlotName], self.sort_desc);
+                            }
+                        }
+                    }
+                    if ui.button("Sort name").clicked() {
+                        if let Some(e) = &mut self.editor {
+                            if sort_all {
+                                e.sort_all(&[SortKey::Name], self.sort_desc);
+                            } else {
+                                e.sort_selection(&[SortKey::Name], self.sort_desc);
+                            }
+                        }
+                    }
+                    ui.checkbox(&mut self.sort_desc, "desc");
+                    ui.separator();
+                    if ui
+                        .button("Dedupe uniques")
+                        .on_hover_text("one copy of each distinct Unique weapon at the end; craftable+tradeable duplicates to the front")
+                        .clicked()
+                    {
+                        if let Some(e) = &mut self.editor {
+                            let r = e.dedupe_unique_weapons();
+                            self.message = format!(
+                                "collection {} - dupes {} - ineligible {}",
+                                r.collection, r.duplicates_moved, r.ineligible_duplicates
+                            );
+                        }
+                    }
+                });
+
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    let dirty = self.editor.as_ref().map(|e| e.is_dirty()).unwrap_or(false);
+                    let changes = self.editor.as_ref().map(|e| e.diff().len()).unwrap_or(0);
+
+                    if !dirty && !self.applying {
+                        ui.label(egui::RichText::new("planned inventory matches the live backpack").size(11.0).weak());
+                    } else if self.applying {
+                        ui.label(
+                            egui::RichText::new("applying... Steam is moving the items")
+                                .size(11.0)
+                                .color(egui::Color32::from_rgb(207, 106, 50)),
+                        );
+                        ui.spinner();
+                    } else if !self.confirming {
+                        let b = egui::Button::new(
+                            egui::RichText::new(format!("Apply {changes} changes")).strong(),
+                        )
+                        .min_size(egui::vec2(170.0, 26.0));
+                        if ui.add(b).clicked() {
+                            self.confirming = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            if let (Some(e), Some(p)) = (&mut self.editor, &self.plan) {
+                                e.reset(p);
+                                self.message = "reverted to live backpack".into();
+                            }
+                        }
+                    } else {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Apply {changes} position changes? A backup is written first."
+                            ))
+                            .size(11.0),
+                        );
+                        if ui.button(egui::RichText::new("Yes, apply").strong()).clicked() {
+                            let sent = match &self.editor {
+                                Some(e) => self.tx.send(Command::Apply(e.desired())).is_ok(),
+                                None => false,
+                            };
+                            self.confirming = false;
+                            self.applying = sent;
+                            if !sent {
+                                self.log = "no worker: nothing to apply to (demo mode)".into();
+                            }
+                            self.log = "applying... (Steam is moving the items, this can take a minute)".into();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirming = false;
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(egui::RichText::new(&self.log).size(10.0).weak());
+                    });
+                });
+            });
+
+        if let Some(err) = self.error.clone() {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.colored_label(egui::Color32::from_rgb(220, 90, 90), err);
+            });
+            return;
+        }
+
+        let Some(plan) = self.plan.clone() else {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.centered_and_justified(|ui| ui.label("loading backpack..."));
+            });
+            return;
+        };
+
+        // gather icon requests for both visible pages
+        let mut wanted: Vec<(u64, crate::icons::IconSource)> = Vec::new();
+        for it in &plan.items {
+            if let Some((key, source)) = App::icon_key(&self.store, it) {
+                wanted.push((key, source));
+            }
+        }
+        self.want_icons(wanted);
+
+        // ---------- one big backpack, CURRENT / PLANNED as tabs
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(40, 37, 36)).inner_margin(10.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if tab_button(ui, "CURRENT", self.tab == Tab::Current) {
+                        self.tab = Tab::Current;
+                    }
+                    if tab_button(ui, "PLANNED", self.tab == Tab::Planned) {
+                        self.tab = Tab::Planned;
+                    }
+                    ui.add_space(10.0);
+                    let hint = match self.tab {
+                        Tab::Current => "live from Steam - read only",
+                        Tab::Planned => "editable - nothing sent until Apply",
+                    };
+                    ui.label(egui::RichText::new(hint).size(10.0).weak());
+                });
+                ui.add_space(6.0);
+                let editable = self.tab == Tab::Planned;
+                self.backpack(ui, &plan, editable);
+            });
+    }
+}
+
+impl App {
+    /// Draw the active backpack: 10x5 grid, centred, plus the page strip.
+    fn backpack(&mut self, ui: &mut egui::Ui, plan: &Plan, editable: bool) {
+        let pages = (plan.slots / PER_PAGE).max(plan.pages).max(1);
+        let page = if editable { self.page_plan } else { self.page_live };
+
+        let panel_w = ui.max_rect().width();
+        // The bag grows with the window instead of staying at a fixed size and collecting
+        // margins: 104 pt cells at the design width, up to 2x that on a maximised window.
+        // The height fit is the limit, so all ROWS rows plus the page strip stay visible.
+        let grow = (ui.ctx().screen_rect().width() / 1304.0).clamp(1.0, 1.8);
+        let by_w = ((panel_w - 8.0) / COLS as f32) - GAP;
+        // Reserve the page strip plus a real gap above the filter bar. The strip wraps, so the
+        // reserve has to follow its row count: 2 rows at 40 pages, 3 at 80 (the 4,000-item cap).
+        let (_, strip_rows) = pager_layout(pages, panel_w);
+        let reserve = 40.0 + strip_rows as f32 * 19.0;
+        let by_h = ((ui.available_height() - reserve) / ROWS as f32) - ROW_GAP;
+        let cell = by_w.min(by_h).clamp(54.0, 104.0 * grow);
+        let grid_w = COLS as f32 * (cell + GAP);
+        let pad_x = ((panel_w - grid_w) / 2.0).max(0.0);
+        let label_px = (cell * 0.105).clamp(9.0, 12.0);
+        ui.add_space(2.0);
+
+        let start = (page - 1) * PER_PAGE + 1;
+        let mut clicked: Option<(u32, Option<u64>, bool, bool, bool)> = None;
+
+        for row in 0..ROWS {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.add_space(pad_x);
+                for col in 0..COLS {
+                    let pos = start + row * COLS + col;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(cell, cell),
+                        if editable {
+                            egui::Sense::click_and_drag()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+
+                    let item_id = if editable {
+                        self.editor.as_ref().and_then(|e| e.layout.get(&pos).copied())
+                    } else {
+                        plan.items.iter().find(|i| i.pos == pos).map(|i| i.id)
+                    };
+                    let item = item_id.and_then(|id| plan.items.iter().find(|i| i.id == id));
+                    let selected = editable
+                        && item_id
+                            .map(|id| {
+                                self.editor
+                                    .as_ref()
+                                    .map(|e| e.selection.contains(&id))
+                                    .unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                    let dim = editable && item.map(|i| !self.filters.matches(i)).unwrap_or(false);
+                    let tex = item.and_then(|i| self.tex(i));
+
+                    paint_cell(
+                        &ui.painter_at(rect),
+                        rect,
+                        item,
+                        tex,
+                        CellState {
+                            selected,
+                            hovered: resp.hovered(),
+                            dim,
+                            show_rarity: self.filters.rarity,
+                        },
+                        label_px,
+                    );
+
+                    if editable {
+                        let r = resp.clone();
+                        if r.clicked() {
+                            let m = ui.input(|i| i.modifiers);
+                            // Alt or Ctrl adds/removes one item, Shift selects a range
+                            let toggle = m.command || m.ctrl || m.alt;
+                            clicked = Some((pos, item_id, m.shift, toggle, m.alt));
+                        }
+                        if r.drag_started() {
+                            if let (Some(e), Some(id)) = (&mut self.editor, item_id) {
+                                if !e.selection.contains(&id) {
+                                    e.select_only(id);
+                                }
+                                e.dragging = Some(id);
+                            }
+                        }
+                        if r.contains_pointer()
+                            && ui.input(|i| i.pointer.any_released())
+                            && self.editor.as_ref().and_then(|e| e.dragging).is_some()
+                        {
+                            if let Some(e) = &mut self.editor {
+                                if let Some(id) = e.dragging.take() {
+                                    let n = e.selection.len().max(1);
+                                    // dropping a multi-selection moves all of it
+                                    if e.selection.contains(&id) && e.selection.len() > 1 {
+                                        e.move_selection_to(pos);
+                                    } else {
+                                        e.place(id, pos);
+                                    }
+                                    // follow the items: a drop that spills onto the
+                                    // next page must not look like they vanished
+                                    if let Some(slot) = e.slot_of(id) {
+                                        let page_hit = (slot - 1) / PER_PAGE + 1;
+                                        self.page_plan = page_hit;
+                                        self.message = format!(
+                                            "moved {n} item(s) to page {page_hit}, slot {slot}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(it) = item {
+                        resp.on_hover_ui(|ui| {
+                            ui.set_max_width(340.0);
+                            item_tooltip(ui, it, pos);
+                        });
+                    }
+                }
+            });
+            ui.add_space(ROW_GAP);
+        }
+
+        // TF2 draws the picked-up item under the cursor: same feedback here
+        if editable {
+            if let Some(id) = self.editor.as_ref().and_then(|e| e.dragging) {
+                if let Some(it) = plan.items.iter().find(|i| i.id == id) {
+                    if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                        let side = cell * 0.8;
+                        let ghost = egui::Rect::from_center_size(p, egui::vec2(side, side));
+                        if let Some(t) = self.tex(it) {
+                            ui.painter().image(
+                                t.id(),
+                                ghost,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                egui::Color32::from_white_alpha(215),
+                            );
+                        }
+                        let held = self.editor.as_ref().map(|e| e.selection.len()).unwrap_or(1);
+                        let label = if held > 1 {
+                            format!("{}  x{held}", it.name)
+                        } else {
+                            it.name.clone()
+                        };
+                        ui.painter().text(
+                            egui::pos2(p.x + side * 0.5 + 8.0, p.y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(12.0),
+                            egui::Color32::from_rgb(250, 242, 214),
+                        );
+                    }
+                }
+            }
+
+        }
+
+        let occ: Vec<u32> = if editable {
+            match &self.editor {
+                Some(e) => (1..=pages)
+                    .map(|p| {
+                        let lo = (p - 1) * PER_PAGE;
+                        e.layout
+                            .keys()
+                            .filter(|s| **s > lo && **s <= lo + PER_PAGE)
+                            .count() as u32
+                    })
+                    .collect(),
+                None => vec![0; pages as usize],
+            }
+        } else {
+            (1..=pages)
+                .map(|p| {
+                    let lo = (p - 1) * PER_PAGE;
+                    plan.items
+                        .iter()
+                        .filter(|i| i.pos > lo && i.pos <= lo + PER_PAGE)
+                        .count() as u32
+                })
+                .collect()
+        };
+
+        ui.add_space(6.0);
+        // called from the vertical layout so the rows stack; each row re-applies pad_x
+        let hovering_page = if editable {
+            pager(ui, &mut self.page_plan, pages, &occ, grid_w, pad_x)
+        } else {
+            pager(ui, &mut self.page_live, pages, &occ, grid_w, pad_x)
+        };
+        ui.add_space(4.0);
+
+        // TF2 lets you drag an item onto the page strip: hover a page button and it
+        // flips after tf_backpack_page_button_delay (0.5 s), or drop right on it.
+        if editable && self.editor.as_ref().and_then(|e| e.dragging).is_some() {
+            let now = ui.input(|i| i.time);
+            match hovering_page {
+                Some(p) => {
+                    match self.page_hover {
+                        Some((hp, t)) if hp == p => {
+                            if now - t >= 0.5 && self.page_plan != p {
+                                self.page_plan = p;
+                            }
+                        }
+                        _ => self.page_hover = Some((p, now)),
+                    }
+                    if ui.input(|i| i.pointer.any_released()) {
+                        if let Some(e) = &mut self.editor {
+                            let had = e.dragging.take();
+                            if had.is_some() {
+                                let n = e.selection.len().max(1);
+                                e.move_selection_to_page(p);
+                                self.page_plan = p;
+                                self.message =
+                                    format!("moved {n} item(s) to page {p}");
+                            }
+                        }
+                        self.page_hover = None;
+                    }
+                }
+                None => self.page_hover = None,
+            }
+        } else {
+            self.page_hover = None;
+        }
+
+        // Only now: a release that no cell and no page button consumed cancels the drag.
+        if ui.input(|i| i.pointer.any_released()) {
+            if let Some(e) = &mut self.editor {
+                e.dragging = None;
+            }
+            self.page_hover = None;
+        }
+
+        if let Some((_pos, item_id, shift, toggle, _alt)) = clicked {
+            if let Some(e) = &mut self.editor {
+                match item_id {
+                    Some(id) => {
+                        if shift {
+                            e.extend_to(id);
+                        } else if toggle {
+                            e.toggle(id);
+                        } else if e.selection.len() == 1 && e.selection.contains(&id) {
+                            // already the only selected item: leave it selected
+                        } else {
+                            e.select_only(id);
+                        }
+                    }
+                    None => {
+                        // Explorer-style: clicking empty space deselects.
+                        // It never moves anything - only a drag does that.
+                        e.clear_selection();
+                        self.message.clear();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A TF2-flavoured tab: orange fill when active, cream text.
+fn tab_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let text = egui::RichText::new(label).size(13.0).strong().color(if active {
+        egui::Color32::from_rgb(28, 24, 20)
+    } else {
+        egui::Color32::from_rgb(190, 182, 162)
+    });
+    let button = egui::Button::new(text)
+        .fill(if active {
+            egui::Color32::from_rgb(207, 106, 50)
+        } else {
+            egui::Color32::from_rgb(52, 48, 45)
+        })
+        .corner_radius(egui::CornerRadius::same(3))
+        .min_size(egui::vec2(120.0, 26.0));
+    ui.add(button).clicked()
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::quality_color;
+
+    /// Values copied from `resource/clientscheme.res`; see the table in `quality_color`.
+    #[test]
+    fn quality_colours_match_the_game_scheme() {
+        let cases = [
+            (0u32, (178, 178, 178)),
+            (1, (77, 116, 85)),
+            (2, (141, 131, 75)),
+            (3, (71, 98, 145)),
+            (4, (204, 204, 250)),
+            (5, (134, 80, 172)),
+            (6, (255, 215, 0)),   // Unique is gold, not grey
+            (7, (112, 176, 74)),
+            (9, (112, 176, 74)),
+            (10, (71, 98, 145)),
+            (11, (207, 106, 50)),
+            (12, (134, 80, 172)),
+            (13, (56, 243, 171)),
+            (14, (170, 0, 0)),
+            (15, (250, 250, 250)),
+        ];
+        for (q, (r, g, b)) in cases {
+            let c = quality_color(q);
+            assert_eq!((c.r(), c.g(), c.b()), (r, g, b), "quality {q}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod pager_tests {
+    use super::pager_layout;
+
+    /// Rows must be even and never exceed 20 per row: 80 pages is 4x20, never 27/27/26.
+    #[test]
+    fn page_rows_stay_even() {
+        // (pages, width, expected per_row, rows)
+        let cases = [
+            (80u32, 1200.0f32, 20usize, 4usize),
+            (40, 1200.0, 20, 2),
+            (20, 1200.0, 20, 1),
+            (12, 1200.0, 12, 1),
+            (30, 1200.0, 15, 2),
+            (60, 1200.0, 20, 3),
+            (100, 1200.0, 20, 5),
+        ];
+        for (pages, width, want_per_row, want_rows) in cases {
+            let (per_row, rows) = pager_layout(pages, width);
+            assert_eq!((per_row, rows), (want_per_row, want_rows), "{pages} pages");
+            assert!(per_row <= 20, "{pages} pages: {per_row} per row > 20");
+            assert_eq!(rows * per_row >= pages as usize, true, "{pages} pages don't fit");
+        }
+    }
+
+    /// A narrow strip must still fit every page, wrapping more rows instead of overflowing.
+    #[test]
+    fn narrow_strip_wraps_without_overflow() {
+        let (per_row, rows) = pager_layout(80, 400.0);
+        assert!(per_row * rows >= 80, "{per_row}x{rows} cannot hold 80 pages");
+        assert!(per_row as f32 * 37.0 <= 400.0 + 1.0, "row is wider than the strip");
+    }
+}
+
+#[cfg(test)]
+mod quality_filter_tests {
+    use super::{quality_label, QualityFilter};
+
+    /// The dropdown must offer every quality the loaded bag actually contains, not a
+    /// hardcoded shortlist - a bag with Collector's / Decorated items has to be filterable.
+    #[test]
+    fn options_cover_every_quality_in_the_bag() {
+        let present: Vec<u32> = (0..=15).collect();
+        let opts = QualityFilter::options(&present);
+        assert_eq!(opts.len(), 17, "any + 16 qualities");
+        assert_eq!(opts[0].label(), "ANY QUALITY");
+        for (i, q) in (0u32..=15).enumerate() {
+            assert_eq!(opts[i + 1].id, Some(q));
+            assert_eq!(opts[i + 1].label(), quality_label(q));
+        }
+        // ids map to the game's names
+        assert_eq!(quality_label(6), "UNIQUE");
+        assert_eq!(quality_label(11), "STRANGE");
+        assert_eq!(quality_label(13), "HAUNTED");
+        assert_eq!(quality_label(14), "COLLECTOR'S");
+        assert_eq!(quality_label(15), "DECORATED");
+    }
+
+    /// Filtering matches exactly one id, and "any" matches everything (Haunted used to
+    /// test `q == 7`, which is Community - that is what this pins down).
+    #[test]
+    fn filter_matches_only_its_own_quality() {
+        let haunted = QualityFilter { id: Some(13) };
+        assert!(haunted.test(13));
+        assert!(!haunted.test(7), "7 is Community, not Haunted");
+        assert!(QualityFilter::any().test(0));
+        assert!(QualityFilter::any().test(15));
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::load_font;
+
+    /// The app must find `assets/` whether it is launched from the repo root or from `app/`
+    /// (cargo test runs with the crate root as CWD, so this covers the `../assets` branch).
+    #[test]
+    fn font_resolves_from_either_root() {
+        let bytes = load_font().expect("font in assets/");
+        assert!(bytes.len() > 10_000, "suspiciously small font: {} bytes", bytes.len());
+        // TrueType magic: 0x00010000 or 'true' / 'OTTO'
+        let magic = &bytes[..4];
+        assert!(
+            magic == [0x00, 0x01, 0x00, 0x00] || magic == b"true" || magic == b"OTTO",
+            "not a font: {magic:?}"
+        );
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "tf2-sorter"
+version = "0.1.0"
+edition = "2021"
+description = "TF2 backpack sorter — GC client over the local Steam session"
+
+[dependencies]
+anyhow = "1"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+libloading = "0.8"
+prost = "0.13"
+serde_json = "1.0.154"
+tf2-enum = "0.13"
+ureq = "3"
+
+[dev-dependencies]
+ab_glyph = "0.2"
+
+[profile.release]
+opt-level = 2
+lto = "thin"

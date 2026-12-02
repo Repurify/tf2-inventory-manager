@@ -1,0 +1,515 @@
+//! TF2 item schema: items_game.txt parsing with **prefab inheritance resolved**.
+//!
+//! Defindex 13 (`TF_WEAPON_SCATTERGUN`) is a four-line stub in items_game.txt; its
+//! `item_slot`, `used_by_classes` and `item_class` live in the `weapon_scattergun`
+//! prefab. A classifier that skips prefab resolution sees an empty item — that is
+//! the single most common way TF2 sorters misclassify things.
+
+use crate::vdf::{self, Obj, Value};
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Default)]
+pub struct ItemDef {
+    pub defindex: u32,
+    /// the raw items_game key ("44") — never a display name
+    pub key: String,
+    /// the schema `name` field, e.g. "TF_WEAPON_SCATTERGUN" (often a token)
+    pub name: String,
+    pub item_name: String,
+    pub item_description: String,
+    pub item_class: String,
+    pub item_slot: String,
+    pub item_quality: String,
+    pub craft_class: String,
+    pub craft_material_type: String,
+    pub base_item_name: String,
+    pub holiday_restriction: String,
+    /// e.g. "backpack/weapons/c_models/c_scattergun" — the backpack icon path
+    pub image_inventory: String,
+    pub used_by_classes: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub prefabs: Vec<String>,
+}
+
+impl ItemDef {
+    /// Raw best-field name — no token resolution. Use `Schema::display` for the
+    /// name a player sees in game.
+    pub fn display_name(&self) -> &str {
+        if !self.item_name.is_empty() {
+            self.item_name.trim_start_matches('#')
+        } else if !self.name.is_empty() {
+            &self.name
+        } else {
+            &self.key
+        }
+    }
+
+    pub fn is_weapon(&self) -> bool {
+        self.item_class.starts_with("tf_weapon") || self.craft_class == "weapon"
+    }
+
+    pub fn is_cosmetic(&self) -> bool {
+        // most wearables carry item_class "tf_wearable*", but a few defs only get
+        // their slot from a prefab — fall back to the slot for those
+        self.item_class.starts_with("tf_wearable")
+            || (!self.is_weapon()
+                && matches!(
+                    self.item_slot.to_ascii_lowercase().as_str(),
+                    "head" | "misc" | "hat"
+                ))
+    }
+
+    pub fn is_tool(&self) -> bool {
+        self.item_class == "tool" || self.item_class == "craft_item"
+    }
+
+    pub fn is_crate(&self) -> bool {
+        self.item_class == "supply_crate" || self.item_class == "cosmetic_case"
+    }
+
+    pub fn is_halloween_only(&self) -> bool {
+        self.holiday_restriction.to_ascii_lowercase().contains("halloween")
+    }
+
+    pub fn classes(&self) -> &[String] {
+        &self.used_by_classes
+    }
+
+    pub fn class_label(&self) -> String {
+        if self.used_by_classes.is_empty() {
+            "all-class".to_string()
+        } else {
+            self.used_by_classes.join("+")
+        }
+    }
+
+    pub fn slot_label(&self) -> &str {
+        if self.item_slot.is_empty() {
+            "-"
+        } else {
+            &self.item_slot
+        }
+    }
+
+    pub fn can_craft_count(&self) -> bool {
+        self.capabilities.iter().any(|c| c == "can_craft_count")
+    }
+
+    pub fn has_capability(&self, name: &str) -> bool {
+        self.capabilities.iter().any(|c| c == name)
+    }
+}
+
+pub struct Schema {
+    pub items: HashMap<u32, ItemDef>,
+    /// lowercase attribute name -> attribute def index (resolved from the schema)
+    pub attributes: HashMap<String, u32>,
+    /// quality name -> id
+    pub qualities: HashMap<String, u32>,
+    /// localization tokens (TF_Weapon_Scattergun -> "Scattergun")
+    pub tokens: HashMap<String, String>,
+}
+
+impl Schema {
+    pub fn from_text(text: &str) -> Result<Self> {
+        let root = vdf::parse(text);
+        let items_obj = vdf::get_obj(&root, "items").context("items_game has no 'items' block")?;
+
+        // raw defindex -> (name, object) and prefab name -> object.
+        // items_game.txt keeps shared prefabs in a separate "prefabs" block, so
+        // both blocks have to feed the lookup or every prefab reference misses.
+        let mut raw_by_index: HashMap<u32, (&str, &Obj)> = HashMap::new();
+        let mut raw_by_name: HashMap<&str, &Obj> = HashMap::new();
+
+        if let Some(prefabs_obj) = vdf::get_obj(&root, "prefabs") {
+            for (key, value) in prefabs_obj {
+                if let Value::Obj(obj) = value {
+                    raw_by_name.insert(key.as_str(), obj);
+                }
+            }
+        }
+
+        for (key, value) in items_obj {
+            let Value::Obj(obj) = value else { continue };
+            raw_by_name.insert(key.as_str(), obj);
+            if let Ok(idx) = key.parse::<u32>() {
+                raw_by_index.insert(idx, (key.as_str(), obj));
+            }
+        }
+
+        let mut items = HashMap::with_capacity(raw_by_index.len());
+        for (idx, (name, obj)) in &raw_by_index {
+            let mut seen = Vec::new();
+            let resolved = resolve_item(*idx, name, obj, &raw_by_name, &mut seen);
+            items.insert(*idx, resolved);
+        }
+
+        let mut attributes = HashMap::new();
+        if let Some(attr_obj) = vdf::get_obj(&root, "attributes") {
+            for (idx_str, value) in attr_obj {
+                let Ok(idx) = idx_str.parse::<u32>() else { continue };
+                if let Value::Obj(def) = value {
+                    if let Some(name) = vdf::get_str(def, "name") {
+                        attributes.insert(name.to_ascii_lowercase(), idx);
+                    }
+                    if let Some(class) = vdf::get_str(def, "attribute_class") {
+                        attributes.entry(class.to_ascii_lowercase()).or_insert(idx);
+                    }
+                }
+            }
+        }
+
+        let mut qualities = HashMap::new();
+        if let Some(q_obj) = vdf::get_obj(&root, "qualities") {
+            for (name, value) in q_obj {
+                let id = match value {
+                    Value::Obj(inner) => vdf::get_str(inner, "value").and_then(|s| s.parse::<u32>().ok()),
+                    Value::Str(s) => s.parse::<u32>().ok(),
+                };
+                if let Some(id) = id {
+                    qualities.insert(name.clone(), id);
+                }
+            }
+        }
+
+        Ok(Schema { items, attributes, qualities, tokens: HashMap::new() })
+    }
+
+    /// Load localization tokens from tf_english.txt (or any tf_<lang>.txt).
+    /// Valve ships these as UTF-16LE with a BOM, not UTF-8.
+    pub fn load_tokens(&mut self, path: &Path) -> Result<usize> {
+        let bytes = std::fs::read(path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let text = if bytes.starts_with(&[0xFF, 0xFE]) {
+            let units: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        } else if bytes.starts_with(&[0xFE, 0xFF]) {
+            let units: Vec<u16> = bytes[2..]
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let root = vdf::parse(&text);
+        let tokens_obj = vdf::get_obj(&root, "Tokens")
+            .context("localization file has no Tokens block")?;
+        let mut count = 0;
+        for (key, value) in tokens_obj {
+            if let Some(s) = value.as_str() {
+                self.tokens.insert(key.clone(), s.to_string());
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Human-readable name: localization token if available, else the raw token.
+    pub fn name_of(&self, def: &ItemDef) -> String {
+        self.display(def)
+    }
+
+    /// The name a player sees in game: `item_name` token, then the schema `name`
+    /// token, then a prettified key. Never a bare defindex — 531 defs in
+    /// items_game carry no `item_name` at all, and returning the numeric key for
+    /// them is what made page 3 and page 10 show "#<defindex>".
+    pub fn display(&self, def: &ItemDef) -> String {
+        // items_game's `name` is a literal display name whenever it is not a
+        // localisation key — that is where "The Sandman" / "The Force-a-Nature"
+        // come from. Token-shaped strings fall through to item_name.
+        let literal = !def.name.is_empty()
+            && !def.name.starts_with('#')
+            && !def.name.starts_with("TF_")
+            && !def.name.starts_with("Upgradeable");
+        if literal {
+            return def.name.clone();
+        }
+        for raw in [&def.item_name, &def.name] {
+            if let Some(name) = self.token_or_text(raw) {
+                return name;
+            }
+        }
+        format!("#{}", def.defindex)
+    }
+
+    /// The in-game description (`item_description` token), empty when the def
+    /// has none.
+    pub fn description(&self, def: &ItemDef) -> String {
+        let key = def.item_description.trim().trim_start_matches('#');
+        if key.is_empty() {
+            return String::new();
+        }
+        // descriptions only ever come from the localisation file — a prettified
+        // token here would be garbage, so unknown keys yield nothing
+        self.tokens.get(key).cloned().unwrap_or_default()
+    }
+
+    fn token_or_text(&self, raw: &str) -> Option<String> {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let mut key = raw.strip_prefix('#').unwrap_or(raw);
+        if let Some(rest) = key.strip_prefix("Upgradeable ") {
+            key = rest;
+        }
+        if let Some(name) = self.tokens.get(key) {
+            return Some(name.clone());
+        }
+        // a bare number is the defindex we are trying to avoid
+        if key.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        Some(prettify_token(key))
+    }
+
+    /// Load from disk, downloading once if absent.
+    pub fn load_or_download(cache: &Path, url: &str) -> Result<Self> {
+        if cache.exists() {
+            let text = std::fs::read_to_string(cache)?;
+            return Self::from_text(&text);
+        }
+        eprintln!("[schema] downloading {url}");
+        let body = ureq::get(url)
+            .call()
+            .with_context(|| format!("GET {url}"))?
+            .body_mut()
+            .read_to_string()?;
+        if let Some(dir) = cache.parent() {
+            std::fs::create_dir_all(dir).ok();
+        }
+        std::fs::write(cache, &body).ok();
+        Self::from_text(&body)
+    }
+
+    pub fn get(&self, defindex: u32) -> Option<&ItemDef> {
+        self.items.get(&defindex)
+    }
+
+    /// Resolve an attribute def index by its schema name (e.g. "cannot craft").
+    pub fn attr(&self, name: &str) -> Option<u32> {
+        self.attributes.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    pub fn quality_name(&self, id: u32) -> String {
+        self.qualities
+            .iter()
+            .find(|(_, v)| **v == id)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_else(|| format!("q{id}"))
+    }
+}
+
+fn resolve_item(
+    defindex: u32,
+    key: &str,
+    raw: &Obj,
+    all: &HashMap<&str, &Obj>,
+    seen: &mut Vec<String>,
+) -> ItemDef {
+    if seen.len() > 16 || seen.iter().any(|s| s == key) {
+        return ItemDef { defindex, key: key.to_string(), ..Default::default() };
+    }
+    seen.push(key.to_string());
+
+    let mut def = ItemDef { defindex, key: key.to_string(), ..Default::default() };
+
+    // apply prefabs first (later prefabs override earlier ones).
+    // A single `prefab` value can hold several space-separated names
+    // ("weapon_rocketlauncher paintkit_base"), and each prefab gets its OWN
+    // cycle stack: a shared ancestor must not make a sibling prefab resolve to
+    // nothing, which is how cosmetics ended up with no item_class.
+    for prefab in vdf::get_all(raw, "prefab") {
+        if let Some(pname) = prefab.as_str() {
+            for name in pname.split_whitespace() {
+                let Some(parent) = all.get(name) else { continue };
+                let mut branch = seen.clone();
+                let parent_def = resolve_item(0, name, parent, all, &mut branch);
+                merge(&mut def, &parent_def);
+                def.prefabs.push(name.to_string());
+            }
+        }
+    }
+
+    // then the item's own fields
+    apply_fields(&mut def, raw);
+    def
+}
+
+fn merge(into: &mut ItemDef, from: &ItemDef) {
+    macro_rules! take {
+        ($field:ident) => {
+            if into.$field.is_empty() && !from.$field.is_empty() {
+                into.$field = from.$field.clone();
+            }
+        };
+    }
+    take!(item_name);
+    take!(item_description);
+    take!(item_class);
+    take!(item_slot);
+    take!(item_quality);
+    take!(craft_class);
+    take!(craft_material_type);
+    take!(base_item_name);
+    take!(holiday_restriction);
+    take!(image_inventory);
+    if into.used_by_classes.is_empty() {
+        into.used_by_classes = from.used_by_classes.clone();
+    }
+    if into.capabilities.is_empty() {
+        into.capabilities = from.capabilities.clone();
+    }
+    for p in &from.prefabs {
+        if !into.prefabs.contains(p) {
+            into.prefabs.push(p.clone());
+        }
+    }
+}
+
+fn apply_fields(def: &mut ItemDef, raw: &Obj) {
+    if let Some(v) = vdf::get_str(raw, "name") {
+        def.name = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "item_name") {
+        def.item_name = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "item_description") {
+        def.item_description = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "item_class") {
+        def.item_class = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "item_slot") {
+        def.item_slot = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "item_quality") {
+        def.item_quality = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "craft_class") {
+        def.craft_class = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "craft_material_type") {
+        def.craft_material_type = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "base_item_name") {
+        def.base_item_name = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "holiday_restriction") {
+        def.holiday_restriction = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "image_inventory") {
+        def.image_inventory = v.to_string();
+    }
+    if let Some(classes) = vdf::get_obj(raw, "used_by_classes") {
+        for (class, value) in classes {
+            let enabled = value.as_str().map(|s| s != "0").unwrap_or(true);
+            if enabled && !def.used_by_classes.contains(class) {
+                def.used_by_classes.push(class.clone());
+            }
+        }
+    }
+    if let Some(caps) = vdf::get_obj(raw, "capabilities") {
+        for (cap, value) in caps {
+            let enabled = value.as_str().map(|s| s != "0").unwrap_or(true);
+            if enabled && !def.capabilities.contains(cap) {
+                def.capabilities.push(cap.clone());
+            }
+        }
+    }
+}
+
+fn prettify_token(key: &str) -> String {
+    let mut s = key.trim();
+    if let Some(rest) = s.strip_prefix("Upgradeable ") {
+        s = rest;
+    }
+    if let Some(rest) = s.strip_prefix("TF_") {
+        s = rest;
+    }
+    s.replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r##"
+    "items_game"
+    {
+        "items"
+        {
+            "13"
+            {
+                "name" "TF_WEAPON_SCATTERGUN"
+                "prefab" "weapon_scattergun"
+                "baseitem" "1"
+            }
+            "weapon_scattergun"
+            {
+                "item_class" "tf_weapon_scattergun"
+                "craft_class" "weapon"
+                "item_slot" "primary"
+                "item_name" "#TF_Weapon_Scattergun"
+                "used_by_classes" { "scout" "1" }
+                "capabilities" { "nameable" "1" "can_craft_count" "1" }
+            }
+            "30019"
+            {
+                "name" "Haunted Hat"
+                "item_class" "tf_wearable"
+                "item_slot" "hat"
+                "holiday_restriction" "halloween_or_fullmoon"
+                "used_by_classes" { "scout" "1" "soldier" "1" }
+            }
+        }
+        "attributes"
+        {
+            "198"
+            {
+                "name" "cannot craft"
+                "attribute_class" "cannot_craft"
+            }
+        }
+        "qualities" { "unique" "6" "strange" "11" }
+    }
+    "##;
+
+    #[test]
+    fn prefab_fields_are_inherited() {
+        let schema = Schema::from_text(SAMPLE).unwrap();
+        let scatter = schema.get(13).unwrap();
+        assert_eq!(scatter.item_slot, "primary", "item_slot must come from the prefab");
+        assert_eq!(scatter.item_class, "tf_weapon_scattergun");
+        assert_eq!(scatter.classes(), &["scout".to_string()]);
+        assert!(scatter.is_weapon());
+        assert!(scatter.can_craft_count());
+    }
+
+    #[test]
+    fn halloween_restriction_comes_from_schema_not_name() {
+        let schema = Schema::from_text(SAMPLE).unwrap();
+        let hat = schema.get(30019).unwrap();
+        assert!(hat.is_halloween_only());
+        assert!(hat.is_cosmetic());
+        assert!(!hat.is_weapon());
+        assert_eq!(hat.classes().len(), 2);
+    }
+
+    #[test]
+    fn attributes_resolve_by_name() {
+        let schema = Schema::from_text(SAMPLE).unwrap();
+        assert_eq!(schema.attr("cannot craft"), Some(198));
+        assert_eq!(schema.attr("CANNOT CRAFT"), Some(198));
+        assert_eq!(schema.quality_name(11), "strange");
+    }
+}
