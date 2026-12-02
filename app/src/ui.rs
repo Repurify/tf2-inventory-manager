@@ -148,6 +148,11 @@ pub fn run_demo(plan: Plan) -> eframe::Result<()> {
             let mut app = App::new(msg_rx, cmd_tx, req_tx, icon_rx, store.clone());
             app.apply_theme(&cc.egui_ctx);
             app.editor = Some(Editor::from_plan(&plan));
+            // dev hook: TF_SORTER_DEMO_FILTER=scrap starts the demo with a search typed in,
+            // so the clear cross can be seen (and measured) in screenshots
+            if let Some(text) = std::env::var_os("TF_SORTER_DEMO_FILTER") {
+                app.filters.text = text.to_string_lossy().into_owned();
+            }
             app.set_plan(plan.clone());
             app.log = "demo layout — no GC session".into();
             Ok(Box::new(app))
@@ -1573,16 +1578,19 @@ impl eframe::App for App {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("FILTER").size(11.0).weak());
                     // The clear cross sits inside the field, right-aligned, with no button
-                    // chrome: a margin on the right keeps the text from running under it.
+                    // chrome: a margin on the right keeps the text clear of it.
                     let search = ui.add_sized(
                         [124.0, 20.0],
                         egui::TextEdit::singleline(&mut self.filters.text)
                             .hint_text("name")
+                            // asymmetric top/bottom margin nudges the hint down to the
+                            // field's optical centre: egui centres in the inner rect, so
+                            // (top - bottom) / 2 is the shift
                             .margin(egui::Margin {
-                                left: 4,
-                                right: 15,
-                                top: 2,
-                                bottom: 2,
+                                left: 5,
+                                right: 14,
+                                top: 4,
+                                bottom: 0,
                             }),
                     );
                     if !self.filters.text.is_empty() {
@@ -1591,7 +1599,7 @@ impl eframe::App for App {
                             egui::vec2(12.0, 14.0),
                         );
                         // `interact`, not `allocate_rect`: allocating would insert an
-                        // 18x14 item into this wrapped row, so the whole bottom bar
+                        // 12x14 item into this wrapped row, so the whole bottom bar
                         // reflowed the moment the box had text in it.
                         let cross = ui.interact(
                             spot,
@@ -1605,7 +1613,7 @@ impl eframe::App for App {
                         };
                         let c = spot.center();
                         let r = 3.5;
-                        let stroke = egui::Stroke::new(1.4, color);
+                        let stroke = egui::Stroke::new(1.2, color);
                         let p = ui.painter();
                         p.line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], stroke);
                         p.line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], stroke);
