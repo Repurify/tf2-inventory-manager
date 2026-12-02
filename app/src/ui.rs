@@ -273,6 +273,10 @@ struct Filters {
     craftable_only: bool,
     tradable_only: bool,
     halloween_only: bool,
+    /// show only one copy of each unique weapon (the game's "hide duplicates" idea)
+    hide_dupes: bool,
+    /// ids hidden by `hide_dupes` - filled in by App before drawing
+    hidden_dupes: std::collections::HashSet<u64>,
     /// draw the item's quality colour as a frame (TF2 cl_showbackpackrarities)
     rarity: bool,
 }
@@ -287,6 +291,8 @@ impl Default for Filters {
             craftable_only: false,
             tradable_only: false,
             halloween_only: false,
+            hide_dupes: false,
+            hidden_dupes: Default::default(),
             rarity: true,
         }
     }
@@ -298,6 +304,9 @@ const CLASSES: [&str; 10] = [
 
 impl Filters {
     fn matches(&self, i: &ItemView) -> bool {
+        if self.hide_dupes && self.hidden_dupes.contains(&i.id) {
+            return false;
+        }
         let text = self.text.to_lowercase();
         if !text.is_empty() && !i.name.to_lowercase().contains(&text) {
             return false;
@@ -614,8 +623,10 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
                 .color(quality_color(it.quality)),
         );
     });
+    // the quality name matters (a strange weapon reads nothing like a unique one)
+    let quality = quality_label(it.quality);
     ui.label(
-        egui::RichText::new(format!("{} - {} - slot {}", it.class, it.slot, slot))
+        egui::RichText::new(format!("{quality} - {} - {} - slot {}", it.class, it.slot, slot))
             .size(9.0)
             .color(egui::Color32::from_rgb(170, 161, 137)),
     );
@@ -972,9 +983,47 @@ fn install_theme(ctx: &egui::Context) {
     ctx.set_visuals(v);
 }
 
+
+/// Which copies the "hide duplicate weapons" filter keeps out of sight.
+///
+/// One copy per defindex stays visible; the copy that is kept is the one you would want to
+/// keep - **uncraftable first, then untradable** - so the craftable duplicates (the ones you
+/// turn into metal) are the ones that disappear.
+fn hidden_duplicate_weapons(items: &[crate::pipeline::ItemView]) -> std::collections::HashSet<u64> {
+    use crate::rules::Kind;
+    use std::collections::HashMap;
+
+    let dupes = || {
+        items
+            .iter()
+            .filter(|i| i.kind == Kind::Weapon && i.quality == 6)
+    };
+
+    // defindex -> (craftable, tradable, id) of the copy we keep. Lowest rank wins and
+    // `false < true`, so an uncraftable copy beats a craftable one, then an untradable one.
+    let mut keep: HashMap<u32, (bool, bool, u64)> = HashMap::new();
+    for i in dupes() {
+        let rank = (i.craftable, i.tradable, i.id);
+        match keep.get(&i.defindex) {
+            Some(best) if (best.0, best.1, best.2) <= rank => {}
+            _ => {
+                keep.insert(i.defindex, rank);
+            }
+        }
+    }
+
+    let kept: std::collections::HashSet<u64> = keep.values().map(|k| k.2).collect();
+    dupes().filter(|i| !kept.contains(&i.id)).map(|i| i.id).collect()
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if self.filters.hide_dupes {
+            if let Some(plan) = &self.plan {
+                self.filters.hidden_dupes = hidden_duplicate_weapons(&plan.items);
+            }
+        }
         {
             // one-shot font atlas dump, only when explicitly asked for
             use std::sync::atomic::{AtomicU32, Ordering};
@@ -1068,6 +1117,13 @@ impl eframe::App for App {
                     ui.checkbox(&mut self.filters.craftable_only, "craftable");
                     ui.checkbox(&mut self.filters.tradable_only, "tradable");
                     ui.checkbox(&mut self.filters.halloween_only, "holiday");
+                    ui.checkbox(&mut self.filters.hide_dupes, "hide duplicate weapons")
+                        .on_hover_text(
+                            egui::RichText::new(
+                                "shows one copy of each unique weapon; keeps the uncraftable / untradable copy",
+                            )
+                            .size(11.0),
+                        );
                     ui.checkbox(&mut self.filters.rarity, "rarity borders");
 
                     ui.separator();
@@ -1720,5 +1776,68 @@ mod theme_tests {
         );
         // a widget colour that would be near-white under the light theme
         assert!(v.widgets.inactive.bg_fill.r() < 120, "buttons must not be light");
+    }
+}
+#[cfg(test)]
+mod dupe_filter_tests {
+    use super::hidden_duplicate_weapons;
+    use crate::pipeline::ItemView;
+    use crate::rules::Kind;
+
+    fn item(id: u64, defindex: u32, craftable: bool, tradable: bool) -> ItemView {
+        ItemView {
+            pos: id as u32,
+            id,
+            defindex,
+            name: "Scattergun".into(),
+            quality: 6, // Unique
+            slot: "primary".into(),
+            class: "scout".into(),
+            kind: Kind::Weapon,
+            halloween: false,
+            craftable,
+            tradable,
+            icon: String::new(),
+            icon_url: String::new(),
+            desc: String::new(),
+        }
+    }
+
+    /// One copy stays visible and it must be the uncraftable one: those are the copies
+    /// Master Of Noob keeps at the end, the craftable duplicates are the ones to hide.
+    #[test]
+    fn keeps_the_uncraftable_copy() {
+        let items = vec![
+            item(1, 200, true, true),  // craftable+tradable  -> hidden
+            item(2, 200, false, true), // uncraftable         -> kept
+            item(3, 200, true, false), // untradable only     -> hidden
+        ];
+        let hidden = hidden_duplicate_weapons(&items);
+        assert!(!hidden.contains(&2), "the uncraftable copy must stay visible");
+        assert!(hidden.contains(&1) && hidden.contains(&3));
+        assert_eq!(hidden.len(), 2);
+    }
+
+    /// Untradable beats craftable when there is no uncraftable copy.
+    #[test]
+    fn prefers_untradable_over_craftable() {
+        let items = vec![
+            item(10, 300, true, true),
+            item(11, 300, true, false),
+        ];
+        let hidden = hidden_duplicate_weapons(&items);
+        assert!(!hidden.contains(&11), "untradable copy should be kept");
+        assert!(hidden.contains(&10));
+    }
+
+    /// Only unique weapons take part; cosmetics and other qualities are untouched.
+    #[test]
+    fn ignores_non_unique_and_non_weapons() {
+        let mut hat = item(20, 400, true, true);
+        hat.kind = Kind::Cosmetic;
+        let mut strange = item(21, 200, true, true);
+        strange.quality = 11;
+        let items = vec![hat, strange];
+        assert!(hidden_duplicate_weapons(&items).is_empty());
     }
 }
