@@ -873,6 +873,15 @@ fn run() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("usage: tf2-sorter def <defindex>"))?;
             cmd_def(idx)
         }
+        "names" => {
+            let schema = pipeline::load_cached_schema()?;
+            let mut defs: Vec<(&u32, &schema::ItemDef)> = schema.items.iter().collect();
+            defs.sort_by_key(|(d, _)| **d);
+            for (d, def) in defs {
+                println!("{d}	{}", schema.display(def));
+            }
+            Ok(())
+        }
         "skin" => {
             let pk: u32 = args
                 .get(1)

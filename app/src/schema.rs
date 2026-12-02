@@ -18,6 +18,8 @@ pub struct ItemDef {
     /// the schema `name` field, e.g. "TF_WEAPON_SCATTERGUN" (often a token)
     pub name: String,
     pub item_name: String,
+    /// `propername` "1": `name` is the real name ("The Sandman"), not an internal label
+    pub propername: bool,
     pub item_description: String,
     pub item_class: String,
     pub item_slot: String,
@@ -332,7 +334,13 @@ impl Schema {
     /// token, then a prettified key. Never a bare defindex — 531 defs in
     /// items_game carry no `item_name` at all, and returning the numeric key for
     /// them is what made page 3 and page 10 show "#<defindex>".
+    /// The in-game name. Wrapper so every path gets the same cleanup: no item is called
+    /// "Yeti_Head" in game, underscores are always whitespace.
     pub fn display(&self, def: &ItemDef) -> String {
+        self.display_inner(def).replace('_', " ")
+    }
+
+    fn display_inner(&self, def: &ItemDef) -> String {
         // warpaints: items_game only knows "Paintkit 391"; the name lives in the
         // paintkit table and in game reads "<kit> War Paint".
         if let Some(id) = def.paintkit {
@@ -340,13 +348,28 @@ impl Schema {
                 return format!("{kit} War Paint");
             }
         }
-        // Craft items and tokens carry a generic `name` ("Craft Bar Level 3") while the
-        // real in-game name is the localised `item_name` ("Refined Metal"). Everything
-        // else - weapons, hats - uses `name` as written.
-        if def.item_class == "craft_item" {
-            if let Some(name) = self.token_or_text(&def.item_name) {
-                return name;
+        // A `propername` def carries its real name in `name` ("The Sandman"), while its
+        // item_name token is the generic base weapon ("Sandman"), so keep the name.
+        if def.propername && !def.name.is_empty() {
+            return def.name.clone();
+        }
+        // Otherwise the localised item_name is the name players see: "Refined Metal" for
+        // the def Valve still calls "Craft Bar Level 3", and "Mann Co. Supply Crate Key"
+        // for the one still called "Decoder Ring". Some tokens drop the leading "The"
+        // that the game shows ("Crusader's Crossbow" vs "The Crusader's Crossbow"), so
+        // put it back when the schema name is exactly that.
+        if let Some(name) = self.token_or_text(&def.item_name) {
+            if let Some(rest) = def.name.strip_prefix("The ") {
+                if !name.starts_with("The ") && rest.eq_ignore_ascii_case(&name) {
+                    return def.name.clone();
+                }
             }
+            return name;
+        }
+        // Craft items never reach here without a name, but keep the old path as a belt and
+        // braces for defs whose token is missing.
+        if def.item_class == "craft_item" && !def.name.is_empty() {
+            return def.name.clone();
         }
         // items_game's `name` is a literal display name whenever it is not a
         // localisation key - that is where "The Sandman" / "The Force-a-Nature"
@@ -362,11 +385,11 @@ impl Schema {
             && !def.name.starts_with("TF_")
             && !def.name.starts_with("Upgradeable");
         if literal {
-            return def.name.clone();
+            return def.name.replace('_', " ");
         }
         for raw in [&def.item_name, &def.name] {
             if let Some(name) = self.token_or_text(raw) {
-                return name;
+                return name.replace('_', " ");
             }
         }
         format!("#{}", def.defindex)
@@ -589,6 +612,7 @@ fn apply_fields(def: &mut ItemDef, raw: &Obj) {
     if let Some(v) = vdf::get_str(raw, "item_name") {
         def.item_name = v.to_string();
     }
+    def.propername = vdf::get_str(raw, "propername").map(|v| v == "1").unwrap_or(false);
     if let Some(v) = vdf::get_str(raw, "item_description") {
         def.item_description = v.to_string();
     }

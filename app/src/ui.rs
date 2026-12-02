@@ -1278,6 +1278,10 @@ impl eframe::App for App {
             self.filter_sig = sig;
             if self.filters.is_active() {
                 self.page_live = 1;
+                // in single view the filter only means anything on CURRENT, so switch to it
+                if self.settings.layout == crate::settings::LayoutMode::Tabs {
+                    self.tab = Tab::Current;
+                }
             }
         }
         let settings_was_open = self.show_settings;
@@ -2294,7 +2298,9 @@ impl App {
                     };
                     // "HIDE DUPLICATE WEAPONS" really hides: the extra copies are drawn as
                     // empty slots, not dimmed items. Clicking one cannot select it either.
-                    let hidden_by_dupe_filter = self.filters.hide_dupes
+                    // hides duplicates from CURRENT only - the plan shows what you put in it
+                    let hidden_by_dupe_filter = !editable
+                        && self.filters.hide_dupes
                         && item_id
                             .map(|id| self.filters.hidden_dupes.contains(&id))
                             .unwrap_or(false);
@@ -2316,15 +2322,16 @@ impl App {
                     } else {
                         item_id.and_then(|id| plan.items.iter().find(|i| i.id == id))
                     };
-                    let selected = editable
-                        && item_id
-                            .map(|id| {
-                                self.editor
-                                    .as_ref()
-                                    .map(|e| e.selection.contains(&id))
-                                    .unwrap_or(false)
-                            })
-                            .unwrap_or(false);
+                    // selection is editor state, so it shows on CURRENT too - that is how
+                    // you pick several items there and drag them across as one block
+                    let selected = item_id
+                        .map(|id| {
+                            self.editor
+                                .as_ref()
+                                .map(|e| e.selection.contains(&id))
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
                     let missing = !editable
                         && item_id.map(|id| unplaced.contains(&id)).unwrap_or(false);
                     // The filter belongs to the CURRENT bag: anything it excludes goes
@@ -2367,7 +2374,7 @@ impl App {
                         }
                     }
 
-                    if editable && !hidden_by_dupe_filter {
+                    if (editable || drag_source) && !hidden_by_dupe_filter {
                         let r = resp.clone();
                         if r.clicked() {
                             let m = ui.input(|i| i.modifiers);
