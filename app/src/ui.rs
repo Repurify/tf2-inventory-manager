@@ -1456,15 +1456,15 @@ impl App {
                                     } else {
                                         e.place(id, pos);
                                     }
-                                    // follow the items: a drop that spills onto the
-                                    // next page must not look like they vanished
-                                    if let Some(slot) = e.slot_of(id) {
-                                        let page_hit = (slot - 1) / PER_PAGE + 1;
-                                        self.page_plan = page_hit;
-                                        self.message = format!(
-                                            "moved {n} item(s) to page {page_hit}, slot {slot}"
-                                        );
-                                    }
+                                    // Follow the *drop slot*, not the dragged item: after
+                                    // an insert the dragged id is not necessarily the first
+                                    // one placed, and a drop that spills must flip to the
+                                    // page it actually landed on.
+                                    let page_hit = (pos - 1) / crate::editor::SLOTS_PER_PAGE + 1;
+                                    self.page_plan = page_hit;
+                                    self.message = format!(
+                                        "moved {n} item(s) to page {page_hit}, slot {pos}"
+                                    );
                                 }
                             }
                         }

@@ -141,7 +141,12 @@ fn write_cache(path: &Path, w: u32, h: u32, rgba: &[u8]) {
     out.extend_from_slice(&w.to_le_bytes());
     out.extend_from_slice(&h.to_le_bytes());
     out.extend_from_slice(rgba);
-    let _ = std::fs::write(path, out);
+    // atomic too: an icon cache truncated by a kill mid-write would be read back as a
+    // half image
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &out).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /// Stable per-URL cache key, with the top bit set so it can never collide with

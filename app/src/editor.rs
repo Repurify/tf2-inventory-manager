@@ -164,29 +164,52 @@ impl Editor {
         }
     }
 
-    /// Move the selection so it starts at `start_slot`, spilling forward.
+    /// Move the selection so it starts at `start_slot`.
+    ///
+    /// This is an **insert**, not a hunt for free slots. The selection takes
+    /// `start_slot..start_slot + n`; anything already sitting on a target slot is pushed
+    /// forward exactly one slot, and if that slot is taken too it is pushed again, until
+    /// the chain reaches a gap. A drop near the end of a page therefore spills onto the
+    /// next page instead of evaporating, and nothing is removed without being re-placed:
+    /// the whole move is built in `next` and committed only when every id has a home.
     pub fn move_selection_to(&mut self, start_slot: u32) {
-        let mut ids: Vec<u64> = self.selection.iter().copied().collect();
-        if ids.is_empty() {
+        if self.selection.is_empty() || start_slot == 0 || start_slot > self.slots {
             return;
         }
-        // stable order by the slot they currently occupy
+
+        let mut ids: Vec<u64> = self.selection.iter().copied().collect();
+        // stable order: the order they sit in the bag right now
         ids.sort_by_key(|id| self.slot_of(*id).unwrap_or(u32::MAX));
 
-        // detach them first so they don't block themselves
+        let mut next = self.layout.clone();
         for id in &ids {
-            if let Some(s) = self.slot_of(*id) {
-                self.layout.remove(&s);
+            if let Some(slot) = next.iter().find(|(_, v)| *v == id).map(|(s, _)| *s) {
+                next.remove(&slot);
             }
         }
 
-        let target_slots: Vec<u32> = (start_slot..=self.slots)
-            .filter(|s| !self.layout.contains_key(s))
-            .take(ids.len())
-            .collect();
-        for (id, slot) in ids.iter().zip(target_slots) {
-            self.layout.insert(slot, *id);
+        let mut slot = start_slot;
+        for id in ids {
+            let mut carry = id;
+            let mut at = slot;
+            loop {
+                match next.remove(&at) {
+                    // occupied: the occupant takes the carry forward one slot
+                    Some(existing) => {
+                        next.insert(at, carry);
+                        carry = existing;
+                        at = if at < self.slots { at + 1 } else { 1 };
+                    }
+                    None => {
+                        next.insert(at, carry);
+                        break;
+                    }
+                }
+            }
+            slot = if slot < self.slots { slot + 1 } else { 1 };
         }
+
+        self.layout = next;
     }
 
     /// Pull every item forward so the bag has no gaps.
@@ -577,8 +600,12 @@ mod tests {
         assert!(e.is_dirty());
     }
 
+    /// This used to assert that the selection slid onto "the first free slot" and the
+    /// occupants stayed put - which is the behaviour the user reported as broken. A drop
+    /// on an occupied slot now inserts: the moved item takes the slot and the occupant is
+    /// pushed forward one slot at a time until the chain reaches a gap.
     #[test]
-    fn moving_a_selection_onto_occupied_slots_spills_forward() {
+    fn moving_a_selection_onto_occupied_slots_inserts_and_pushes_occupants() {
         let mut e = editor(vec![
             item(10, 13, "scout", "primary", true, true),
             item(20, 18, "soldier", "primary", true, true),
@@ -586,9 +613,86 @@ mod tests {
         ]);
         e.select_only(10);
         e.move_selection_to(2); // slot 2 is taken by item 20
-        assert_eq!(e.layout.get(&2), Some(&20), "slot 2 keeps its item");
-        assert_eq!(e.layout.get(&3), Some(&30), "slot 3 keeps its item");
-        assert_eq!(e.layout.get(&4), Some(&10), "it lands on the first free slot");
+        assert_eq!(e.layout.get(&2), Some(&10), "the moved item takes the slot");
+        assert_eq!(e.layout.get(&3), Some(&20), "the occupant moves over one slot");
+        assert_eq!(e.layout.get(&4), Some(&30), "and pushes the next one too");
         assert_eq!(e.layout.len(), 3, "no item may be lost");
+        assert!(e.is_dirty());
     }
+
+    fn editor_page(slot: u32) -> u32 {
+        (slot - 1) / super::SLOTS_PER_PAGE + 1
+    }
+
+    #[test]
+    fn multi_drop_at_page_edge_spills_to_next_page() {
+        let mut e = editor((1..=50u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+
+        for id in 46..=50u64 {
+            e.selection.insert(id);
+        }
+        let before = e.layout.len();
+        e.move_selection_to(48);
+
+        assert_eq!(e.layout.len(), before, "no item may be lost");
+        for slot in 48..=52u32 {
+            assert!(e.layout.contains_key(&slot), "slot {slot} should be filled by the spill");
+        }
+        assert_eq!(editor_page(51), 2, "slot 51 must be page 2");
+    }
+
+    /// Dropping three items on slots 1..3 must put them there and push the previous
+    /// occupants forward one slot each, cascading until a gap - not scatter them away.
+    #[test]
+    fn move_selection_inserts_and_displaces_occupants() {
+        let mut e = editor((1..=10u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 300;
+        for id in 8..=10u64 {
+            e.selection.insert(id);
+        }
+        e.move_selection_to(1);
+
+        assert_eq!(e.layout.len(), 10, "no item may be lost");
+        assert_eq!(e.layout[&1], 8);
+        assert_eq!(e.layout[&2], 9);
+        assert_eq!(e.layout[&3], 10);
+        assert_eq!(e.layout[&4], 1);
+        assert_eq!(e.layout[&5], 2);
+        assert_eq!(e.layout[&6], 3);
+        assert_eq!(e.layout[&7], 4);
+        assert_eq!(e.layout[&8], 5);
+        assert_eq!(e.layout[&9], 6);
+        assert_eq!(e.layout[&10], 7);
+    }
+
+    /// Every drop position, with a selection of every size, keeps the exact same item set.
+    #[test]
+    fn move_never_loses_or_duplicates_items() {
+        for n in 1..=12u64 {
+            for count in 1..=n {
+                for start in [1u32, 2, 47, 48, 49, 50, 51, 99, 100, 149, 150] {
+                    let mut e = editor(
+                        (1..=n).map(|i| item(i, 200, "scout", "primary", true, true)).collect(),
+                    );
+                    e.slots = 150;
+                    for hole in [5u32, 27, 60, 88, 120, 149] {
+                        e.layout.remove(&hole);
+                    }
+                    let before: std::collections::BTreeSet<u64> =
+                        e.layout.values().copied().collect();
+
+                    let ids: Vec<u64> = e.layout.values().copied().take(count as usize).collect();
+                    e.selection = ids.iter().copied().collect();
+                    e.move_selection_to(start);
+
+                    let after: std::collections::BTreeSet<u64> =
+                        e.layout.values().copied().collect();
+                    assert_eq!(before, after, "n={n} count={count} start={start}");
+                    assert_eq!(e.layout.len(), before.len());
+                }
+            }
+        }
+    }
+
 }

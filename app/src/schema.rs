@@ -301,9 +301,8 @@ impl Schema {
 
     /// Load from disk, downloading once if absent.
     pub fn load_or_download(cache: &Path, url: &str) -> Result<Self> {
-        if cache.exists() {
-            let text = std::fs::read_to_string(cache)?;
-            return Self::from_text(&text);
+        if let Some(schema) = Self::read_cache(cache) {
+            return Ok(schema);
         }
         eprintln!("[schema] downloading {url}");
         let body = ureq::get(url)
@@ -311,11 +310,56 @@ impl Schema {
             .with_context(|| format!("GET {url}"))?
             .body_mut()
             .read_to_string()?;
+        let schema = Self::from_text(&body).with_context(|| format!("parsing {url}"))?;
         if let Some(dir) = cache.parent() {
             std::fs::create_dir_all(dir).ok();
         }
-        std::fs::write(cache, &body).ok();
-        Self::from_text(&body)
+        // Atomic: a kill mid-write used to leave a truncated items_game.txt behind, and
+        // every later launch failed to parse it until the cache folder was deleted by hand.
+        let tmp = cache.with_extension("txt.tmp");
+        std::fs::write(&tmp, &body)
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, cache)
+            .with_context(|| format!("replacing {}", cache.display()))?;
+        Ok(schema)
+    }
+
+    /// Parse a cached schema, or `None` when the file is missing or unparseable.
+    ///
+    /// A half-written cache is deleted so the next download starts clean; it is never
+    /// allowed to become a permanent "delete the cache folder" bug.
+    fn read_cache(cache: &Path) -> Option<Self> {
+        if !cache.exists() {
+            return None;
+        }
+        let text = match std::fs::read_to_string(cache) {
+            Ok(t) => t,
+            Err(err) => {
+                eprintln!("[schema] cache unreadable ({err}), discarding");
+                let _ = std::fs::remove_file(cache);
+                return None;
+            }
+        };
+        // The VDF parser is deliberately lenient, so a file cut off mid-object still
+        // parses - it just yields a handful of defs instead of ten thousand. Judge the
+        // cache by its contents, not by whether parsing "succeeded".
+        const MIN_ITEM_DEFS: usize = 1000;
+        match Self::from_text(&text) {
+            Ok(schema) if schema.items.len() >= MIN_ITEM_DEFS => Some(schema),
+            Ok(schema) => {
+                eprintln!(
+                    "[schema] cache holds only {} item definitions - truncated, discarding",
+                    schema.items.len()
+                );
+                let _ = std::fs::remove_file(cache);
+                None
+            }
+            Err(err) => {
+                eprintln!("[schema] cache unreadable ({err:#}), discarding");
+                let _ = std::fs::remove_file(cache);
+                None
+            }
+        }
     }
 
     pub fn get(&self, defindex: u32) -> Option<&ItemDef> {
@@ -546,5 +590,55 @@ mod tests {
         assert_eq!(schema.attr("cannot craft"), Some(198));
         assert_eq!(schema.attr("CANNOT CRAFT"), Some(198));
         assert_eq!(schema.quality_name(11), "strange");
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn synthetic_schema(defs: usize) -> String {
+        let mut out = String::from("\"items_game\"
+{
+	\"items\"
+	{
+");
+        for i in 1..=defs {
+            out.push_str(&format!(
+                "		\"{i}\"
+		{{
+			\"name\"	\"Item {i}\"
+		}}
+"
+            ));
+        }
+        out.push_str("	}
+}
+");
+        out
+    }
+
+    /// A kill during the download used to leave a truncated items_game.txt behind. The
+    /// lenient parser accepted it, so the app ran with a schema missing almost every
+    /// definition until the cache folder was deleted by hand.
+    #[test]
+    fn truncated_cache_is_discarded_and_replaced() {
+        let dir = std::env::temp_dir().join("tf2sorter-cache-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("items_game.txt");
+
+        // cut off after three defs
+        let full = synthetic_schema(1001);
+        let cut = &full[..full.len() / 400];
+        std::fs::write(&path, cut).unwrap();
+        assert!(Schema::read_cache(&path).is_none(), "a truncated cache must be rejected");
+        assert!(!path.exists(), "and removed so the next run refetches");
+
+        // a complete schema still loads
+        std::fs::write(&path, synthetic_schema(1001)).unwrap();
+        let schema = Schema::read_cache(&path).expect("complete cache must parse");
+        assert_eq!(schema.items.len(), 1001);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
