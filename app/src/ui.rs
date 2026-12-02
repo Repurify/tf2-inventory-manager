@@ -490,6 +490,8 @@ struct App {
     page_plan: u32,
     /// last filter signature seen, so a filter change can jump CURRENT back to page 1
     filter_sig: String,
+    /// when the settings SAVE button was last pressed (0 = never)
+    key_saved_at: f64,
     log: String,
     error: Option<String>,
     confirming: bool,
@@ -530,6 +532,7 @@ impl App {
             page_live: 1,
             page_plan: 1,
             filter_sig: String::new(),
+            key_saved_at: 0.0,
             log: "CONNECTING TO THE GC...".into(),
             error: None,
             confirming: false,
@@ -2113,12 +2116,35 @@ impl App {
                     320.0,
                 );
                 ui.add_space(3.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.web_api_key)
-                        .hint_text("needed to show custom decal images")
-                        .desired_width(320.0)
-                        .font(egui::TextStyle::Monospace),
-                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings.web_api_key)
+                            .hint_text("needed to show custom decal images")
+                            .desired_width(258.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    let save = egui::Button::new(egui::RichText::new("SAVE").size(10.0))
+                        .min_size(egui::vec2(52.0, 18.0));
+                    if ui.add(save).clicked() {
+                        match crate::settings::save(&crate::settings::path(), &self.settings) {
+                            Ok(()) => {
+                                self.message = "STEAM WEB API KEY SAVED".into();
+                                self.key_saved_at = ui.input(|i| i.time);
+                            }
+                            Err(err) => self.message = format!("could not save the key: {err}"),
+                        }
+                    }
+                    let now = ui.input(|i| i.time);
+                    if self.key_saved_at > 0.0 && now - self.key_saved_at < 2.5 {
+                        paint_text(
+                            ui,
+                            "SAVED",
+                            10.0,
+                            egui::Color32::from_rgb(120, 210, 255),
+                            60.0,
+                        );
+                    }
+                });
                 paint_text(
                     ui,
                     "FREE AT STEAMCOMMUNITY.COM/DEV/APIKEY - SAVED, SO YOU ONLY PASTE IT ONCE. USED FOR ANY ITEM WITH A CUSTOM DECAL",

@@ -46,7 +46,7 @@ produces the same thing, and avoids shipping a key.
 | `danocmx/tf2-schema` | Node | The industry-standard flattening + name rules; used by every bot |
 | `TF2Autobot/tf2-utils`, `tf2-backpack`, `tf2-item-format` | Node | SKU handling, name parsing edge cases, quality/killstreak rules |
 | `lemon4ksan/g-man-tf2` | Go | Documented attribute constants: `2025` killstreak tier, `2014` sheen, `2013` killstreaker, `2027` australium, `187` crate series, `1031` paint |
-| `Jengerer/jim` | C++ | GC protocol framing (see PHASE1-RESEARCH.md) |
+| `Jengerer/jim` | C++ | GC protocol framing |
 
 ## 4. Per-item data (not in the schema)
 

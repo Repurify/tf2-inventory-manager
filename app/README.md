@@ -57,7 +57,7 @@ pipeline.rs   load → classify → layout → plan, shared by CLI and GUI
 ui.rs         egui window styled from the game's own resource files
 ```
 
-## Invariants (learned the hard way — see ../PHASE2-RESULTS.md)
+## Invariants (learned the hard way)
 
 1. Positions are **1-based**; `0` means unplaced.
 2. The GC **never swaps or shifts**. A move into an occupied slot leaves both items
