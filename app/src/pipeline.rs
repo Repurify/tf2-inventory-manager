@@ -467,7 +467,12 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             pos: c.item.position,
             id: c.item.id,
             defindex: c.item.def_index,
-            name: qualified_name(&name_with_series(&name, c.kind, c.item), c.quality, c.item),
+            // a name tag replaces the title outright, quoted the way the game prints it
+            name: if c.item.custom_name.trim().is_empty() {
+                qualified_name(&name_with_series(&name, c.kind, c.item), c.quality, c.item)
+            } else {
+                format!("\"{}\"", c.item.custom_name.trim())
+            },
             weapon: c.name.clone(),
             quality: c.quality,
             slot: c.slot.clone(),
@@ -659,10 +664,6 @@ pub fn info_lines(
         out.push(format!("LEVEL {} {}", item.level, type_name.to_uppercase()));
     }
 
-    if !item.custom_name.is_empty() {
-        out.push(format!("\"{}\"", item.custom_name));
-    }
-
     // Halloween spells (1004 - 1009). The game names the spell itself; the schema only
     // knows the effect, so the attribute name is the honest label here.
     for idx in attrs.spell_attrs.iter().flatten() {
@@ -718,15 +719,18 @@ pub fn info_lines(
         out.push("KILLSTREAKS ACTIVE".to_string());
     }
 
-    // strange counters: 214 is the kill count, 292 says what it counts (0 = kills)
+    // strange counters: 214 is the count, 292 says what it counts. 292 is a
+    // kill_eater_score_types id (float bits, like all numeric attributes), so the label comes
+    // from the same table the game uses - "Player Hits", "Ubers", "Buildings Destroyed".
     if let Some(n) = attr(attrs.kill_eater) {
-        let kind = attr(attrs.kill_eater_score).unwrap_or(0);
-        let label = match kind {
-            0 => "KILLS",
-            1 => "KILLS WHILE EXPLOITING",
-            2 => "KILLS WITH A FULL CHARGE",
-            _ => "COUNT",
-        };
+        let kind = attr_number(attr(attrs.kill_eater_score).unwrap_or(0)) as u32;
+        let label = schema
+            .score_type_name(kind)
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| match kind {
+                0 => "KILLS".to_string(),
+                _ => "COUNT".to_string(),
+            });
         out.push(format!("{label}: {}", thousands(n)));
     }
 
@@ -737,10 +741,13 @@ pub fn info_lines(
         if part_def == 0 {
             continue;
         }
+        // attribute 380 carries the score type id, encoded as float bits like every other
+        // numeric attribute: 1119617024 is 94.0, which is "KillEaterEvent_PlayersHit".
+        let part_id = attr_number(part_def) as u32;
         let name = schema
-            .get(part_def)
-            .map(|d| schema.display(d))
-            .unwrap_or_else(|| format!("#{part_def}"));
+            .score_type_name(part_id)
+            .or_else(|| schema.get(part_id).map(|d| schema.display(d)))
+            .unwrap_or_else(|| format!("#{part_id}"));
         // the schema calls every part "Strange Part: X"; the game prints just the X
         let short = name
             .trim_start_matches("STRANGE PART: ")
@@ -750,6 +757,11 @@ pub fn info_lines(
         out.push(format!("{short}: {}", thousands(count)));
     }
 
+    // a description tag's text, quoted exactly as the game shows it
+    let desc = item.custom_desc.trim();
+    if !desc.is_empty() {
+        out.push(format!("\"{desc}\""));
+    }
     out
 }
 
@@ -832,6 +844,7 @@ mod info_tests {
             in_use: false,
             style: 0,
             custom_name: String::new(),
+            custom_desc: String::new(),
             attributes: attrs,
         }
     }
@@ -865,17 +878,26 @@ mod info_tests {
         );
     }
 
-    /// A custom name is quoted, exactly like the game does it.
+    /// A custom name is the item's title (built in `build`), so the tooltip body must not
+    /// repeat it; a description tag's text is quoted there instead.
     #[test]
-    fn custom_names_are_quoted() {
+    fn a_custom_description_is_quoted_in_the_body() {
         let Ok(schema) = load_cached_schema() else {
             return;
         };
         let attrs = rules::AttrIds::from_schema(&schema);
         let mut item = raw(14, 1, vec![]);
         item.custom_name = "Classfied".into();
+        item.custom_desc = "Why is the pistol fully automatic?".into();
         let lines = info_lines(&schema, &item, &attrs, schema.get(14));
-        assert!(lines.contains(&"\"Classfied\"".to_string()), "{lines:?}");
+        assert!(
+            lines.contains(&"\"Why is the pistol fully automatic?\"".to_string()),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l == "\"Classfied\""),
+            "the name belongs in the title, not twice: {lines:?}"
+        );
     }
     /// Killstreaker and sheen names come straight from the game's own localisation strings.
     #[test]
@@ -1178,7 +1200,9 @@ mod info_tests {
         crate::inventory::Item {
             id: 1, position: 1, inventory: 0, def_index: def, quality: 6, level: 1,
             quantity: 1, flags: 0, origin: 0, in_use: false, style: 0,
-            custom_name: String::new(), attributes: attrs,
+            custom_name: String::new(),
+            custom_desc: String::new(),
+            attributes: attrs,
         }
     }
 
@@ -1209,6 +1233,32 @@ mod info_tests {
             println!("{kills} -> {got}");
             assert_eq!(got, want);
         }
+    }
+
+    /// The live pistol: (379, 7506) counts, (380, 1119617024). Attribute 380 is float bits
+    /// for 94.0, the score type "KillEaterEvent_PlayersHit" - "Player Hits: 7,506".
+    #[test]
+    fn strange_part_ids_resolve_to_their_names() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let item = raw(201, 1, vec![(379, 7506), (380, 1119617024)]);
+        let lines = info_lines(&schema, &item, &attrs, schema.get(201));
+        println!("{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("PLAYER HITS: 7,506")),
+            "{lines:?}"
+        );
+    }
+
+    /// The main counter's label is a score type too: 292 = 1 is "Ubers", not "COUNT".
+    #[test]
+    fn strange_counter_labels_come_from_the_score_table() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let ubers = raw(2, 1, vec![(214, 42), (292, 1)]);
+        let lines = info_lines(&schema, &ubers, &attrs, schema.get(2));
+        println!("{lines:#?}");
+        assert!(lines.iter().any(|l| l == "ÜBERS: 42"), "{lines:?}");
     }
 
 }

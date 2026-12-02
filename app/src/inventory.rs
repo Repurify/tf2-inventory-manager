@@ -73,6 +73,8 @@ pub struct Item {
     pub in_use: bool,
     pub style: u32,
     pub custom_name: String,
+    /// a description tag's text, printed in quotes like the game does
+    pub custom_desc: String,
     /// (def_index, raw u32) for each attribute with a 4-byte value
     pub attributes: Vec<(u32, u32)>,
 }
@@ -97,6 +99,7 @@ impl Item {
             in_use: p.in_use,
             style: p.style,
             custom_name: p.custom_name,
+            custom_desc: p.custom_desc,
             attributes,
         }
     }

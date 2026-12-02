@@ -189,6 +189,9 @@ pub struct Schema {
     /// kill counts that promote a strange weapon, from `item_levels.KillEaterRank`, in rank
     /// order (10, 25, 45 ... 10000). Rank 0 is plain "Strange".
     pub kill_eater_ranks: Vec<u32>,
+    /// strange part ids -> `kill_eater_score_types` type name ("KillEaterEventType_PlayersHit"),
+    /// which turns attribute 380 into "Player Hits" instead of a bare number.
+    pub score_types: HashMap<u32, String>,
     /// lowercase attribute name -> attribute def index (resolved from the schema)
     pub attributes: HashMap<String, u32>,
     /// quality name -> id
@@ -248,6 +251,16 @@ impl Schema {
                     if let Some(class) = vdf::get_str(def, "attribute_class") {
                         attributes.entry(class.to_ascii_lowercase()).or_insert(idx);
                     }
+                }
+            }
+        }
+
+        let mut score_types: HashMap<u32, String> = HashMap::new();
+        if let Some(types) = vdf::get_obj(&root, "kill_eater_score_types") {
+            for (k, v) in types {
+                let Ok(id) = k.parse::<u32>() else { continue };
+                if let Some(name) = v.as_obj().and_then(|o| vdf::get_str(o, "type_name")) {
+                    score_types.insert(id, name.to_string());
                 }
             }
         }
@@ -328,6 +341,7 @@ impl Schema {
             by_key,
             spell_by_attr,
             kill_eater_ranks,
+            score_types,
             attributes,
             qualities,
             tokens: HashMap::new(),
@@ -654,6 +668,28 @@ impl Schema {
 
     pub fn attr(&self, name: &str) -> Option<u32> {
         self.attributes.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// The readable name of a strange part or score type: the type name maps to a
+    /// `KillEaterEvent_*` token in the localisation ("Player Hits").
+    pub fn score_type_name(&self, id: u32) -> Option<String> {
+        let type_name = self.score_types.get(&id)?;
+        let suffix = type_name
+            .trim_start_matches("KillEaterEventType_")
+            .trim_start_matches("KillEaterEvent_");
+        for key in [format!("KillEaterEvent_{suffix}"), format!("KillEaterEventType_{suffix}")] {
+            if let Some(v) = self.tokens.get(&key) {
+                return Some(v.clone());
+            }
+            if let Some((_, v)) = self
+                .tokens
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+            {
+                return Some(v.clone());
+            }
+        }
+        Some(suffix.replace('_', " "))
     }
 
     /// "Hale's Own" and friends: the name a strange weapon carries at this kill count.

@@ -155,6 +155,7 @@ mod tests {
             in_use: false,
             style: 0,
             custom_name: String::new(),
+            custom_desc: String::new(),
             attributes: Vec::new(),
         }
     }
