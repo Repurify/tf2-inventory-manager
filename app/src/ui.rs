@@ -756,7 +756,7 @@ fn pager(ui: &mut egui::Ui, page: &mut u32, pages: u32, occ: &[u32], width: f32,
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     format!("{p}"),
-                    egui::FontId::proportional(10.0),
+                    egui::FontId::proportional(11.0),
                     text_color,
                 );
                 if resp.contains_pointer() {
@@ -814,14 +814,14 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
     };
     ui.label(
         egui::RichText::new(kind_line)
-            .size(9.0)
+            .size(11.0)
             .color(egui::Color32::from_rgb(170, 161, 137)),
     );
     if !it.desc.is_empty() {
         ui.add_space(2.0);
         ui.label(
             egui::RichText::new(&it.desc)
-                .size(9.5)
+                .size(11.0)
                 .color(egui::Color32::from_rgb(235, 226, 202)),
         );
     }
@@ -835,7 +835,7 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
     flags.push(if it.tradable { "TRADABLE" } else { "NOT TRADABLE" });
     ui.label(
         egui::RichText::new(flags.join(" - "))
-            .size(9.0)
+            .size(11.0)
             .color(egui::Color32::from_rgb(150, 142, 122)),
     );
 }
@@ -1387,7 +1387,7 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(34, 31, 30)).inner_margin(6.0))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("FILTER").size(10.0).weak());
+                    ui.label(egui::RichText::new("FILTER").size(11.0).weak());
                     ui.add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut self.filters.text).hint_text("name"));
 
                     let qualities = self.qualities.clone();
@@ -1490,7 +1490,7 @@ impl eframe::App for App {
                         .as_ref()
                         .map(|e| !e.selection.is_empty())
                         .unwrap_or(false);
-                    ui.label(egui::RichText::new("MOVE SELECTION").size(10.0).weak());
+                    ui.label(egui::RichText::new("MOVE SELECTION").size(11.0).weak());
                     let total_pages = (self.plan.as_ref().map(|p| p.slots).unwrap_or(4000) / 50).max(1);
                     ui.add_enabled(
                         has_sel,
@@ -1675,7 +1675,7 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(&self.log)
-                                .size(10.0)
+                                .size(11.0)
                                 .color(egui::Color32::from_rgb(207, 106, 50)),
                         );
                     });
@@ -1739,7 +1739,7 @@ impl eframe::App for App {
                             Tab::Current => "LIVE FROM STEAM - READ ONLY",
                             Tab::Planned => "EDITABLE - NOTHING SENT UNTIL APPLY",
                         };
-                        ui.label(egui::RichText::new(hint).size(10.0).weak());
+                        ui.label(egui::RichText::new(hint).size(11.0).weak());
                         if self.tab == Tab::Planned {
                             ui.add_space(12.0);
                             self.clear_plan_button(ui);
@@ -1773,7 +1773,7 @@ impl eframe::App for App {
                                 |ui| {
                                     ui.label(
                                         egui::RichText::new("CURRENT - LIVE FROM STEAM, READ ONLY")
-                                            .size(9.5)
+                                            .size(11.0)
                                             .color(egui::Color32::from_rgb(170, 161, 137)),
                                     );
                                 },
@@ -1789,7 +1789,7 @@ impl eframe::App for App {
                                         egui::RichText::new(
                                             "PLANNED - EDITABLE, NOTHING SENT UNTIL APPLY",
                                         )
-                                        .size(9.5)
+                                        .size(11.0)
                                         .color(egui::Color32::from_rgb(170, 161, 137)),
                                     );
                                     ui.add_space(10.0);
@@ -2084,7 +2084,7 @@ impl App {
                 ui.set_width(320.0);
                 ui.label(
                     egui::RichText::new("BACKPACK LAYOUT")
-                        .size(10.0)
+                        .size(11.0)
                         .color(egui::Color32::from_rgb(170, 161, 137)),
                 );
                 ui.add_space(4.0);
@@ -2104,7 +2104,7 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(
                     egui::RichText::new("WHEN A MOVE DOES NOT FIT")
-                        .size(10.0)
+                        .size(11.0)
                         .color(egui::Color32::from_rgb(170, 161, 137)),
                 );
                 ui.add_space(4.0);
@@ -2130,7 +2130,7 @@ impl App {
                 paint_text(
                     ui,
                     "STEAM WEB API KEY (OPTIONAL)",
-                    10.0,
+                    11.0,
                     egui::Color32::from_rgb(170, 161, 137),
                     320.0,
                 );
@@ -2142,7 +2142,7 @@ impl App {
                             .desired_width(258.0)
                             .font(egui::TextStyle::Monospace),
                     );
-                    let save = egui::Button::new(egui::RichText::new("SAVE").size(10.0))
+                    let save = egui::Button::new(egui::RichText::new("SAVE").size(11.0))
                         .min_size(egui::vec2(52.0, 18.0));
                     if ui.add(save).clicked() {
                         match crate::settings::save(&crate::settings::path(), &self.settings) {
@@ -2167,7 +2167,7 @@ impl App {
                 paint_text(
                     ui,
                     "FREE AT STEAMCOMMUNITY.COM/DEV/APIKEY - SAVED, SO YOU ONLY PASTE IT ONCE. USED FOR ANY ITEM WITH A CUSTOM DECAL",
-                    9.0,
+                    11.0,
                     egui::Color32::from_rgb(140, 133, 116),
                     320.0,
                 );
@@ -2176,7 +2176,7 @@ impl App {
                     egui::RichText::new(
                         "EVERYTHING HERE IS REMEMBERED BETWEEN RUNS.",
                     )
-                    .size(9.5)
+                    .size(11.0)
                     .weak(),
                 );
             });
