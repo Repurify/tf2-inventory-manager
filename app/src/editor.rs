@@ -220,7 +220,8 @@ impl Editor {
             .copied()
             .filter(|id| self.source_slot(*id).is_some())
             .collect();
-        ids.sort_by_key(|id| self.source_slot(*id).unwrap_or(u32::MAX));
+        // (slot, id): a set has no order of its own, and packing needs a stable one
+        ids.sort_by_key(|id| (self.source_slot(*id).unwrap_or(u32::MAX), *id));
         if ids.is_empty() {
             return false;
         }
@@ -418,7 +419,8 @@ impl Editor {
         }
 
         let mut ids: Vec<u64> = self.selection.iter().copied().collect();
-        ids.sort_by_key(|id| self.slot_of(*id).unwrap_or(u32::MAX));
+        // (live slot, id): a set has no order of its own, and packing needs a stable one
+        ids.sort_by_key(|id| (self.source_slot(*id).unwrap_or(u32::MAX), *id));
 
         // anchor: the dragged item when it is part of the selection, else the first one
         let anchor_id = self
@@ -444,8 +446,23 @@ impl Editor {
         // Signed: the anchor is the item under the cursor, so items above it have a
         // negative offset. Clamping those to zero is what used to flatten a group into
         // "one space between" when the grabbed item was not the top-left one.
+        // The shape is only worth keeping when the whole block fits on one page. A
+        // selection gathered by the search filter can span hundreds of live slots, and
+        // carrying that span across a drop dragged every item in between along with it.
+        let raw_span = ids
+            .iter()
+            .map(|id| {
+                let src = self.source_slot(*id).unwrap_or(anchor_slot) as i64;
+                (src - anchor_slot as i64).abs()
+            })
+            .max()
+            .unwrap_or(0);
+        // an item with no known position cannot keep its place - pack in that case too
+        let all_known = ids.iter().all(|id| self.source_slot(*id).is_some());
+        let keep_shape =
+            self.remember_layout && all_known && raw_span < SLOTS_PER_PAGE as i64;
         let offset_of = |e: &Self, id: u64| -> i64 {
-            if e.remember_layout {
+            if keep_shape {
                 let src = e.source_slot(id).unwrap_or(anchor_slot) as i64;
                 src - anchor_slot as i64
             } else {
@@ -805,6 +822,7 @@ mod tests {
             craftable,
             tradable,
             uses: 0,
+            info: Vec::new(),
             icon: String::new(),
             icon_url: String::new(),
             icon_url_alt: String::new(),
@@ -1387,6 +1405,23 @@ mod tests {
             assert_eq!(e.layout.get(&want), Some(&id), "id {id} at {want}: {:?}", e.layout);
         }
         assert_eq!(e.layout.len(), 7);
+    }
+
+    /// A selection gathered by the filter can span the whole bag. Moving it must pack the
+    /// items instead of dragging everything in between into the plan.
+    #[test]
+    fn a_selection_spanning_the_bag_packs_instead_of_carrying_everything() {
+        let mut e = editor((1..=200u64).map(|i| item(i, 200, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.set_empty_plan(true);
+        // two items 250 slots apart, as a search would gather them
+        e.selection = [7u64, 260].into_iter().collect();
+        e.anchor = Some(7);
+        e.dragging = Some(7);
+        e.move_selection_to(5);
+        assert_eq!(e.layout.get(&5), Some(&7), "{:?}", e.layout);
+        assert_eq!(e.layout.get(&6), Some(&260), "packed next to it: {:?}", e.layout);
+        assert_eq!(e.layout.len(), 2, "nothing else was moved: {:?}", e.layout);
     }
 
 }

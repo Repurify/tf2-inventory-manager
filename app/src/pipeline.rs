@@ -29,6 +29,8 @@ pub struct ItemView {
     pub halloween: bool,
     pub craftable: bool,
     pub tradable: bool,
+    /// in-game style detail lines: level, custom name, spells, killstreak, strange counters
+    pub info: Vec<String>,
     /// remaining uses for usable items (dueling mini-game 5, noise maker 25); 0 for the rest
     pub uses: u32,
     /// `image_inventory` path, e.g. "backpack/weapons/c_models/c_scattergun"
@@ -418,6 +420,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             halloween: c.halloween,
             craftable: c.craftable,
             tradable: c.tradable,
+            info: info_lines(&schema, c.item, &attrs, c.def),
             uses: c.item.quantity,
             icon: if warpaint_def.is_some() {
                 String::new() // no VPK texture for a painted weapon
@@ -467,6 +470,101 @@ pub fn build(session: &mut Session) -> Result<Plan> {
 }
 
 /// Apply the plan: backup, batch, refresh, verify. Returns a human summary.
+
+/// 1234 -> "1,234", the way the game groups counters.
+fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The lines TF2 prints under an item's name in the backpack tooltip, in the order the game
+/// uses: level + type, then Halloween spells, killstreak state, then strange counters.
+pub fn info_lines(
+    schema: &Schema,
+    item: &crate::inventory::Item,
+    attrs: &rules::AttrIds,
+    def: Option<&crate::schema::ItemDef>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let attr = |idx: Option<u32>| -> Option<u32> {
+        let idx = idx?;
+        item.attributes.iter().find(|(d, _)| *d == idx).map(|(_, v)| *v)
+    };
+
+    // "Level 1 Sniper Rifle"
+    let type_name = def
+        .map(|d| schema.display_type(d))
+        .unwrap_or_default();
+    if type_name.is_empty() {
+        out.push(format!("LEVEL {}", item.level));
+    } else {
+        out.push(format!("LEVEL {} {}", item.level, type_name.to_uppercase()));
+    }
+
+    if !item.custom_name.is_empty() {
+        out.push(format!("\"{}\"", item.custom_name));
+    }
+
+    // Halloween spells (1004 - 1009). The game names the spell itself; the schema only
+    // knows the effect, so the attribute name is the honest label here.
+    for idx in attrs.spell_attrs.iter().flatten() {
+        if attr(Some(*idx)).unwrap_or(0) == 0 {
+            continue;
+        }
+        if let Some(name) = schema.attr_name(*idx) {
+            let clean = name
+                .trim_start_matches("SPELL: ")
+                .trim_start_matches("spell: ")
+                .to_uppercase();
+            out.push(format!("HALLOWEEN: {clean}"));
+        }
+    }
+
+    if attr(attrs.killstreak_tier).unwrap_or(0) > 0 {
+        out.push("KILLSTREAKS ACTIVE".to_string());
+    }
+
+    // strange counters: 214 is the kill count, 292 says what it counts (0 = kills)
+    if let Some(n) = attr(attrs.kill_eater) {
+        let kind = attr(attrs.kill_eater_score).unwrap_or(0);
+        let label = match kind {
+            0 => "KILLS",
+            1 => "KILLS WHILE EXPLOITING",
+            2 => "KILLS WITH A FULL CHARGE",
+            _ => "COUNT",
+        };
+        out.push(format!("{label}: {}", thousands(n)));
+    }
+
+    // strange parts: the part's own defindex plus how much it has counted
+    for (part_attr, count_attr) in attrs.strange_parts.iter() {
+        let Some(part_def) = attr(*part_attr) else { continue };
+        if part_def == 0 {
+            continue;
+        }
+        let name = schema
+            .get(part_def)
+            .map(|d| schema.display(d))
+            .unwrap_or_else(|| format!("#{part_def}"));
+        // the schema calls every part "Strange Part: X"; the game prints just the X
+        let short = name
+            .trim_start_matches("STRANGE PART: ")
+            .trim_start_matches("Strange Part: ")
+            .to_uppercase();
+        let count = attr(*count_attr).unwrap_or(0);
+        out.push(format!("{short}: {}", thousands(count)));
+    }
+
+    out
+}
+
 pub fn apply(session: &mut Session, plan: &Plan) -> Result<String> {
     let pre = crate::backup::save(std::path::Path::new("backups"), &session.inv)?;
     let mut summary = format!("backup: {}\n", pre.display());
@@ -525,5 +623,69 @@ pub fn quality_color(quality: u32) -> (u8, u8, u8) {
         13 => (56, 178, 178),       // decorated weapon
         14 => (170, 0, 0),          // collectors
         _ => (140, 140, 140),
+    }
+}
+
+#[cfg(test)]
+mod info_tests {
+    use super::*;
+
+    fn raw(def_index: u32, level: u32, attrs: Vec<(u32, u32)>) -> crate::inventory::Item {
+        crate::inventory::Item {
+            id: 1,
+            position: 1,
+            inventory: 0,
+            def_index,
+            quality: 11, // strange
+            level,
+            quantity: 1,
+            flags: 0,
+            origin: 0,
+            in_use: false,
+            style: 0,
+            custom_name: String::new(),
+            attributes: attrs,
+        }
+    }
+
+    /// The tooltip has to read like the game: level + type first, then the strange
+    /// counters and strange parts.
+    #[test]
+    fn info_lines_read_like_the_game() {
+        let Ok(schema) = load_cached_schema() else {
+            return; // schema cache not present on this machine
+        };
+        let attrs = rules::AttrIds::from_schema(&schema);
+
+        // Sniper Rifle (def 14), strange, 1234 kills, one strange part (def 6003 = 55)
+        let item = raw(14, 1, vec![(214, 1234), (292, 0), (379, 6003), (380, 55)]);
+        let lines = info_lines(&schema, &item, &attrs, schema.get(14));
+        println!("{lines:#?}");
+
+        assert!(
+            lines.first().map(|l| l.starts_with("LEVEL 1 ")).unwrap_or(false),
+            "first line is the level line: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "KILLS: 1,234"),
+            "counters are grouped like the game: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.ends_with(": 55")),
+            "the strange part count is shown: {lines:?}"
+        );
+    }
+
+    /// A custom name is quoted, exactly like the game does it.
+    #[test]
+    fn custom_names_are_quoted() {
+        let Ok(schema) = load_cached_schema() else {
+            return;
+        };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let mut item = raw(14, 1, vec![]);
+        item.custom_name = "Classfied".into();
+        let lines = info_lines(&schema, &item, &attrs, schema.get(14));
+        assert!(lines.contains(&"\"Classfied\"".to_string()), "{lines:?}");
     }
 }

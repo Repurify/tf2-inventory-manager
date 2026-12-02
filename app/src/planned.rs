@@ -118,6 +118,7 @@ mod tests {
             craftable: true,
             tradable: true,
             uses: 0,
+            info: Vec::new(),
             icon: String::new(),
             icon_url: String::new(),
             icon_url_alt: String::new(),

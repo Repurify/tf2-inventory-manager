@@ -22,6 +22,8 @@ pub struct ItemDef {
     pub propername: bool,
     pub item_description: String,
     pub item_class: String,
+    /// the words the game prints after the level ("Sniper Rifle", "Cosmetic")
+    pub item_type_name: String,
     pub item_slot: String,
     pub item_quality: String,
     pub craft_class: String,
@@ -494,6 +496,26 @@ impl Schema {
     }
 
     /// Resolve an attribute def index by its schema name (e.g. "cannot craft").
+    /// The words the game prints after the level, e.g. "Sniper Rifle".
+    pub fn display_type(&self, def: &ItemDef) -> String {
+        let raw = if def.item_type_name.is_empty() {
+            def.item_class.as_str()
+        } else {
+            def.item_type_name.as_str()
+        };
+        self.token_or_text(raw)
+            .unwrap_or_default()
+            .replace('_', " ")
+    }
+
+    /// The schema's own name for an attribute def index ("SPELL: Halloween death ghosts").
+    pub fn attr_name(&self, index: u32) -> Option<String> {
+        self.attributes
+            .iter()
+            .find(|(_, id)| **id == index)
+            .map(|(name, _)| name.clone())
+    }
+
     pub fn attr(&self, name: &str) -> Option<u32> {
         self.attributes.get(&name.to_ascii_lowercase()).copied()
     }
@@ -585,6 +607,7 @@ fn merge(into: &mut ItemDef, from: &ItemDef) {
     take!(item_name);
     take!(item_description);
     take!(item_class);
+    take!(item_type_name);
     take!(item_slot);
     take!(item_quality);
     take!(craft_class);
@@ -618,6 +641,9 @@ fn apply_fields(def: &mut ItemDef, raw: &Obj) {
     }
     if let Some(v) = vdf::get_str(raw, "item_class") {
         def.item_class = v.to_string();
+    }
+    if let Some(v) = vdf::get_str(raw, "item_type_name") {
+        def.item_type_name = v.to_string();
     }
     if let Some(v) = vdf::get_str(raw, "item_slot") {
         def.item_slot = v.to_string();

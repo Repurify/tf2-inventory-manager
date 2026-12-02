@@ -584,6 +584,7 @@ fn demo_plan() -> Result<pipeline::Plan> {
             tradable: n % 7 != 0,
             // give a few demo items charges so the tooltip line can be seen
             uses: if n % 23 == 0 { 5 } else { 0 },
+            info: Vec::new(),
             icon: d.image_inventory.clone(),
             icon_url: String::new(),
             icon_url_alt: String::new(),

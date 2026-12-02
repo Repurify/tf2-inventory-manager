@@ -829,6 +829,15 @@ fn item_tooltip(ui: &mut egui::Ui, it: &ItemView, slot: u32) {
             .size(11.0)
             .color(egui::Color32::from_rgb(170, 161, 137)),
     );
+    // the lines the game prints under the name: level and type, spells, killstreak,
+    // strange counters. TF2 draws these in its pale blue.
+    for line in &it.info {
+        ui.label(
+            egui::RichText::new(line)
+                .size(11.0)
+                .color(egui::Color32::from_rgb(160, 190, 220)),
+        );
+    }
     if !it.desc.is_empty() {
         ui.add_space(2.0);
         ui.label(
@@ -3028,6 +3037,7 @@ mod dupe_filter_tests {
             craftable,
             tradable,
             uses: 0,
+            info: Vec::new(),
             icon: String::new(),
             icon_url: String::new(),
             icon_url_alt: String::new(),
@@ -3097,6 +3107,7 @@ mod icon_pick_tests {
             craftable: true,
             tradable: true,
             uses: 0,
+            info: Vec::new(),
             icon: icon.to_string(),
             icon_url: icon_url.to_string(),
             icon_url_alt: String::new(),
