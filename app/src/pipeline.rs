@@ -537,6 +537,38 @@ fn thousands(n: u32) -> String {
     out
 }
 
+
+/// Valve stores most numeric attributes as floats, but the GC packet carries their raw bits:
+/// 1157300224 is 1984.0f. Small values are plain integers (a kill count of 13,656 stays as
+/// it is).
+fn attr_number(raw: u32) -> u32 {
+    let looks_float = raw > 0x00FF_FFFF;
+    if looks_float {
+        let f = f32::from_bits(raw);
+        if f.is_finite() && f >= 0.0 && f < 1.0e7 {
+            return f as u32;
+        }
+    }
+    raw
+}
+
+/// Killstreaker names: the attribute holds an effect index, and the game's strings are
+/// "Attrib_KillStreakEffect<id>". Live items store a lower index than the string table
+/// (a Hypno-Beam rifle reports 1984 for 2008), so try the raw id first and then the table
+/// offset the game itself uses.
+fn killstreaker_name(schema: &Schema, value: u32) -> Option<String> {
+    if let Some(name) = schema.token(&format!("Attrib_KillStreakEffect{value}")) {
+        return Some(name.clone());
+    }
+    for offset in [24u32, 23, 25, 0] {
+        let id = value.wrapping_add(offset);
+        if let Some(name) = schema.token(&format!("Attrib_KillStreakEffect{id}")) {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
 /// The lines TF2 prints under an item's name in the backpack tooltip, in the order the game
 /// uses: level + type, then Halloween spells, killstreak state, then strange counters.
 pub fn info_lines(
@@ -583,17 +615,18 @@ pub fn info_lines(
     // killstreak detail, named the way the game names it: the attributes carry only an
     // id, and st_tf_english.txt holds "Attrib_KillStreakEffect<id>" (killstreaker) and
     // "Attrib_KillStreakIdleEffect<id>" (sheen)
-    if let Some(sheens) = attr(Some(2013)) {
-        if let Some(name) = schema.token(&format!("Attrib_KillStreakEffect{sheens}")) {
+    if let Some(raw) = attr(Some(2013)) {
+        if let Some(name) = killstreaker_name(schema, attr_number(raw)) {
             out.push(format!("KILLSTREAKER: {}", name.to_uppercase()));
         }
     }
-    if let Some(effect) = attr(Some(2014)) {
-        if let Some(name) = schema.token(&format!("Attrib_KillStreakIdleEffect{effect}")) {
+    if let Some(raw) = attr(Some(2014)) {
+        if let Some(name) = schema.token(&format!("Attrib_KillStreakIdleEffect{}", attr_number(raw)))
+        {
             out.push(format!("SHEEN: {}", name.to_uppercase()));
         }
     }
-    if attr(attrs.killstreak_tier).unwrap_or(0) > 0 {
+    if attr_number(attr(attrs.killstreak_tier).unwrap_or(0)) > 0 {
         out.push("KILLSTREAKS ACTIVE".to_string());
     }
 
@@ -914,6 +947,13 @@ mod info_tests {
     #[test]
     fn probe_def_37() {
         let Ok(schema) = load_cached_schema() else { return };
+        for d in [1984u32, 1983, 1985, 2008] {
+            if let Some(def) = schema.get(d) {
+                println!("def {d} = {:?}", schema.display(def));
+            } else {
+                println!("def {d} = missing");
+            }
+        }
         if let Some(d) = schema.get(37) {
             println!("display   = {:?}", schema.display(d));
         }
@@ -961,6 +1001,22 @@ mod info_tests {
                 );
             }
         }
+    }
+
+    /// The one real killstreak weapon in the live bag has to read exactly like the game.
+    #[test]
+    fn real_killstreak_weapon_reads_like_the_game() {
+        let Ok(schema) = load_cached_schema() else { return };
+        let attrs = rules::AttrIds::from_schema(&schema);
+        let item = raw(201, 1, vec![(2013, 1157300224), (2014, 1077936128), (2025, 1077936128)]);
+        let lines = info_lines(&schema, &item, &attrs, schema.get(201));
+        println!("{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l == "KILLSTREAKER: HYPNO-BEAM"),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l == "SHEEN: MANNDARIN"), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "KILLSTREAKS ACTIVE"), "{lines:?}");
     }
 
 }
