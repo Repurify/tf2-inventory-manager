@@ -37,6 +37,8 @@ pub struct AttrIds {
     pub cannot_trade: Option<u32>,
     pub cannot_craft: Option<u32>,
     pub always_tradable: Option<u32>,
+    /// "tradable after date": value is a unix timestamp, tradeable once it has passed
+    pub tradable_after: Option<u32>,
     pub halloween_item: Option<u32>,
     pub killstreak_tier: Option<u32>,
     pub crate_series: Option<u32>,
@@ -46,8 +48,13 @@ impl AttrIds {
     pub fn from_schema(schema: &Schema) -> Self {
         AttrIds {
             cannot_trade: schema.attr("cannot trade"),
-            cannot_craft: schema.attr("cannot craft"),
+            // items_game names this "never craftable" (449). Asking for "cannot craft"
+            // matched nothing, so every item used to come out craftable.
+            cannot_craft: schema
+                .attr("never craftable")
+                .or_else(|| schema.attr("cannot craft")),
             always_tradable: schema.attr("always tradable"),
+            tradable_after: schema.attr("tradable after date"),
             halloween_item: schema.attr("halloween item"),
             // from g-man-tf2's documented attribute list
             killstreak_tier: Some(2025),
@@ -90,10 +97,21 @@ pub fn classify<'a>(item: &'a Item, schema: &'a Schema, attrs: &AttrIds) -> Clas
     // Self-Made / Community / Valve qualities are never tradable regardless of
     // what attributes the item carries.
     let locked_quality = matches!(item.quality, 8 | 9 | 10);
-    let tradable = always_tradable
-        || (!cannot_trade && !locked_quality && item.origin != 1);
+    // "tradable after date" (211) is a unix timestamp: the item becomes tradable once it
+    // has passed. Gift-wrapped items and fresh drops carry it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let waiting_to_trade = attr_value(item, attrs.tradable_after)
+        .map(|t| t as i64 > now)
+        .unwrap_or(false);
+    let tradable =
+        always_tradable || (!cannot_trade && !waiting_to_trade && !locked_quality && item.origin != 1);
 
-    let craftable = !has_attr(item, attrs.cannot_craft) && !cannot_trade;
+    // craftability is its own flag ("never craftable" 449); it is not the same as being
+    // untradable - plenty of untradable items are still craftable, and vice versa
+    let craftable = !has_attr(item, attrs.cannot_craft);
 
     let halloween = def.map(|d| d.is_halloween_only()).unwrap_or(false)
         || has_attr(item, attrs.halloween_item);
@@ -338,7 +356,7 @@ mod tests {
             paint_grades: Default::default(),
             paintkit_to_def: Default::default(),
         };
-        let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None };
+        let attrs = AttrIds { cannot_trade: None, cannot_craft: None, always_tradable: None, tradable_after: None, halloween_item: None, killstreak_tier: Some(2025), crate_series: None };
         let it = item(13, QUALITY_UNIQUE, 0, vec![(2025, 2)]);
         let c = classify(&it, &schema, &attrs);
         assert!(Condition::All(vec![Condition::Quality(QUALITY_UNIQUE), Condition::Craftable(true)]).matches(&c));
@@ -346,4 +364,80 @@ mod tests {
         assert!(!Condition::KillstreakMin(3).matches(&c));
         assert!(Condition::Not(Box::new(Condition::Halloween(true))).matches(&c));
     }
+    /// Giftapults and other gift items carry "cannot trade" (153) and "never craftable"
+    /// (449). Both flags have to come out false.
+    #[test]
+    fn gift_items_are_neither_craftable_nor_tradable() {
+        let schema = Schema {
+            items: Default::default(),
+            attributes: Default::default(),
+            qualities: Default::default(),
+            tokens: Default::default(),
+            paint_grades: Default::default(),
+            paintkit_to_def: Default::default(),
+        };
+        let attrs = AttrIds {
+            cannot_trade: Some(153),
+            cannot_craft: Some(449),
+            always_tradable: Some(195),
+            tradable_after: Some(211),
+            halloween_item: None,
+            killstreak_tier: Some(2025),
+            crate_series: Some(187),
+        };
+        let gift = item(570, 6, 0, vec![(153, 1), (449, 1)]);
+        let c = classify(&gift, &schema, &attrs);
+        assert!(!c.craftable, "giftapult is never craftable");
+        assert!(!c.tradable, "giftapult cannot be traded");
+
+        // a plain unique weapon with no flags is both
+        let plain = item(205, 6, 0, vec![]);
+        let c = classify(&plain, &schema, &attrs);
+        assert!(c.craftable);
+        assert!(c.tradable);
+    }
+
+    /// "tradable after date" (211) holds a unix timestamp: future means not yet tradable.
+    #[test]
+    fn tradable_after_date_gates_trading() {
+        let schema = Schema {
+            items: Default::default(),
+            attributes: Default::default(),
+            qualities: Default::default(),
+            tokens: Default::default(),
+            paint_grades: Default::default(),
+            paintkit_to_def: Default::default(),
+        };
+        let attrs = AttrIds {
+            cannot_trade: Some(153),
+            cannot_craft: Some(449),
+            always_tradable: Some(195),
+            tradable_after: Some(211),
+            halloween_item: None,
+            killstreak_tier: Some(2025),
+            crate_series: Some(187),
+        };
+        let future = item(205, 6, 0, vec![(211, u32::MAX / 2)]);
+        assert!(!classify(&future, &schema, &attrs).tradable, "date is in the future");
+        let past = item(205, 6, 0, vec![(211, 1000)]);
+        assert!(classify(&past, &schema, &attrs).tradable, "date has passed");
+    }
+
+    /// End-to-end: the real items_game has to resolve these names to these ids, or every
+    /// flag in the tooltip is guesswork.
+    #[test]
+    fn schema_resolves_the_trade_and_craft_attributes() {
+        let Ok(schema) = crate::pipeline::load_cached_schema() else {
+            return; // no cache on this machine
+        };
+        assert_eq!(schema.attr("cannot trade"), Some(153));
+        assert_eq!(schema.attr("always tradable"), Some(195));
+        assert_eq!(schema.attr("tradable after date"), Some(211));
+        assert_eq!(
+            schema.attr("never craftable"),
+            Some(449),
+            "craftability comes from \"never craftable\", not \"cannot craft\""
+        );
+    }
+
 }

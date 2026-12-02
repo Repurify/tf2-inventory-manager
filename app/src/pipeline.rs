@@ -29,6 +29,8 @@ pub struct ItemView {
     pub halloween: bool,
     pub craftable: bool,
     pub tradable: bool,
+    /// remaining uses for usable items (dueling mini-game 5, noise maker 25); 0 for the rest
+    pub uses: u32,
     /// `image_inventory` path, e.g. "backpack/weapons/c_models/c_scattergun"
     pub icon: String,
     /// Steam economy `icon_url`, used when the VPK has no texture for this def. For a
@@ -198,6 +200,29 @@ pub fn build(session: &mut Session) -> Result<Plan> {
     let attrs = rules::AttrIds::from_schema(&schema);
     let ruleset = rules::default_ruleset();
     let mut notes = Vec::new();
+
+    // TF2SORTER_DUMP=<path> writes the raw items and their attributes, so the flags the
+    // tooltip shows can be checked against what the GC actually sends.
+    if let Ok(path) = std::env::var("TF2SORTER_DUMP") {
+        let mut out = String::from("{\"items\":[
+");
+        for i in &session.inv.items {
+            let attrs: Vec<String> = i
+                .attributes
+                .iter()
+                .map(|(d, v)| format!("[{d},{v}]"))
+                .collect();
+            out.push_str(&format!(
+                "{{\"id\":{},\"pos\":{},\"def\":{},\"quality\":{},\"origin\":{},\"flags\":{},\"qty\":{},\"attrs\":[{}]}},
+",
+                i.id, i.position, i.def_index, i.quality, i.origin, i.flags, i.quantity,
+                attrs.join(",")
+            ));
+        }
+        out.push_str("]}
+");
+        let _ = std::fs::write(&path, out);
+    }
 
     let mut classified: Vec<rules::Classified> = session
         .inv
@@ -393,6 +418,7 @@ pub fn build(session: &mut Session) -> Result<Plan> {
             halloween: c.halloween,
             craftable: c.craftable,
             tradable: c.tradable,
+            uses: c.item.quantity,
             icon: if warpaint_def.is_some() {
                 String::new() // no VPK texture for a painted weapon
             } else {

@@ -804,6 +804,7 @@ mod tests {
             halloween: false,
             craftable,
             tradable,
+            uses: 0,
             icon: String::new(),
             icon_url: String::new(),
             icon_url_alt: String::new(),
