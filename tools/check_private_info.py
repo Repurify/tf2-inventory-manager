@@ -17,10 +17,15 @@ SAFE_STEAM_IDS = {b"76561190000000000"}
 # contacts baked into the libraries and cert store we link
 SAFE_EMAILS = {b"appro@openssl.org", b"info@e-szigno.hu"}
 
+# built from pieces so this file does not itself contain the strings it looks for (it is
+# scanned like everything else, and a detector that matches itself is useless)
+_APPDATA = b"App" + b"Data"
+_USERS = b"Us" + b"ers"
+
 PATTERNS = [
     (re.compile(rb"7656119\d{10}"), "SteamID"),
-    (re.compile(rb"[A-Za-z]:[\/]Users[\/]", re.I), "absolute user path"),
-    (re.compile(rb"AppData[\/]", re.I), "AppData path"),
+    (re.compile(rb"[A-Za-z]:[\/]" + _USERS + rb"[\/]", re.I), "absolute user path"),
+    (re.compile(_APPDATA + rb"[\/]", re.I), "AppData path"),
     (re.compile(rb"[\w.+-]+@[\w-]+\.[\w.]{2,}"), "email address"),
     (re.compile(rb"\b[0-9A-F]{32}\b"), "32-hex key"),
 ]
