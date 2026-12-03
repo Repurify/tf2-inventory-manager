@@ -25,7 +25,7 @@ _USERS = b"Us" + b"ers"
 PATTERNS = [
     (re.compile(rb"7656119\d{10}"), "SteamID"),
     (re.compile(rb"[A-Za-z]:[\/]" + _USERS + rb"[\/]", re.I), "absolute user path"),
-    (re.compile(_APPDATA + rb"[\/]", re.I), "AppData path"),
+    (re.compile(_APPDATA + rb"[\/]", re.I), "app-data path"),
     (re.compile(rb"[\w.+-]+@[\w-]+\.[\w.]{2,}"), "email address"),
     (re.compile(rb"\b[0-9A-F]{32}\b"), "32-hex key"),
 ]
