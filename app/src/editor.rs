@@ -480,8 +480,11 @@ impl Editor {
             .iter()
             .filter_map(|id| self.source_slot(*id))
             .collect();
+        // "Dense" has to allow real gaps: pages 5-7 half full is still one block the user
+        // dragged, and packing it collapsed the spacing. Only a selection that is a thin
+        // scattering over a huge span (the search-filter case) gets packed.
         let dense = !distinct.is_empty()
-            && (raw_span + 1) as f64 <= distinct.len() as f64 * 1.2;
+            && (distinct.len() as f64) * 3.0 >= (raw_span + 1) as f64;
         let keep_shape = self.remember_layout
             && all_known
             && (raw_span < SLOTS_PER_PAGE as i64 || dense);
@@ -493,31 +496,47 @@ impl Editor {
                 rank.get(&id).copied().unwrap_or(0) as i64
             }
         };
-        let span = ids
-            .iter()
-            .map(|id| offset_of(self, *id).max(0) as u32)
-            .max()
+        // The block's own extent, not its distance from the anchor. Grabbing an item in the
+        // middle of a multi-page selection gives negative offsets to everything above it, and
+        // the old `.max(1)` clamp dropped all of those onto slot 1 - the layout collapsed.
+        let offsets: Vec<i64> = ids.iter().map(|id| offset_of(self, *id)).collect();
+        let min_off = offsets.iter().copied().min().unwrap_or(0).min(0);
+        let max_off = offsets.iter().copied().max().unwrap_or(0).max(0);
+        let span = (max_off - min_off) as u32;
+        // The grabbed item lands on the drop slot (that is what dragging feels like); the
+        // rest of the block hangs off it. When that would push the block past either end,
+        // the WHOLE block shifts by one amount - never per-item clamping, which is what
+        // stacked everything on slot 1 and collapsed the layout.
+        let anchor_off = offsets
+            .get(ids.iter().position(|id| Some(*id) == anchor_id).unwrap_or(0))
+            .copied()
             .unwrap_or(0);
-        let span = span.saturating_add(0);
-        let mut start_slot = start_slot;
+        let mut base = start_slot as i64 - anchor_off;
         let page_first = (start_slot.saturating_sub(1) / SLOTS_PER_PAGE) * SLOTS_PER_PAGE + 1;
         let page_last = page_first + SLOTS_PER_PAGE - 1;
         match self.overflow {
             crate::settings::MoveOverflow::StayOnPage => {
-                // slide the whole block left so it ends on the page it was dropped on
-                if start_slot + span > page_last {
-                    start_slot = page_last.saturating_sub(span).max(page_first);
+                // Slide only when the block STARTS on the page it was dropped on: a block
+                // that already reaches back into the previous page (grabbing a lower item)
+                // must keep its shape rather than being shoved down to fit.
+                if base + max_off > page_last as i64 && base + min_off >= page_first as i64 {
+                    base -= (base + max_off) - page_last as i64;
                 }
             }
             crate::settings::MoveOverflow::Revert => {
-                // does not fit before the end of the bag: leave everything alone
-                if start_slot + span > self.slots {
+                if base + max_off > self.slots as i64 || base + min_off < 1 {
                     return;
                 }
             }
             crate::settings::MoveOverflow::Wrap => {}
         }
-        if start_slot == 0 {
+        if base + min_off < 1 {
+            base = 1 - min_off;
+        }
+        if base + max_off > self.slots as i64 {
+            base = self.slots as i64 - max_off;
+        }
+        if base < 1 {
             return;
         }
 
@@ -525,8 +544,7 @@ impl Editor {
         let mut targets: Vec<(u32, u64)> = ids
             .iter()
             .map(|id| {
-                let offset = offset_of(self, *id);
-                let raw = (start_slot as i64 + offset).max(1) as u32;
+                let raw = (base + offset_of(self, *id)).max(1) as u32;
                 let slot = match self.overflow {
                     // wrapping means the last page continues at slot 1
                     crate::settings::MoveOverflow::Wrap => ((raw - 1) % self.slots) + 1,
@@ -1638,6 +1656,47 @@ mod tests {
 
         assert_eq!(e.selection.len(), 1, "only the clicked item");
         assert!(e.selection.contains(&1005));
+    }
+
+    /// Pages 5-7 half full, moved back one page onto pages 4-6: the gaps must survive and
+    /// every selected item must land exactly 50 slots earlier.
+    #[test]
+    fn a_gappy_block_moves_backwards_without_collapsing() {
+        let mut e = editor((1..=300u64).map(|i| item(i, 205, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.overflow = crate::settings::MoveOverflow::Wrap;
+        // leave real gaps: drop every third slot on pages 5-7 (201..350)
+        let gone: Vec<u32> = (201..=350u32).filter(|s| s % 3 == 0).collect();
+        for s in &gone {
+            e.layout.remove(s);
+        }
+        let selected: Vec<(u32, u64)> = e
+            .layout
+            .iter()
+            .filter(|(s, _)| (201..=350).contains(*s))
+            .map(|(s, id)| (*s, *id))
+            .collect();
+        assert!(selected.len() > 50, "the block is big enough to matter");
+        e.selection = selected.iter().map(|(_, id)| *id).collect();
+        e.dragging = Some(selected[selected.len() / 2].1);
+        e.move_selection_to(151);
+
+        let first = selected.iter().map(|(s, _)| *s).min().unwrap();
+        // the grabbed item sits on the drop slot and the block hangs off it
+        let anchor_src = selected.iter().map(|(s, _)| *s).find(|s| e.dragging == Some(*s as u64)).unwrap_or(first);
+        for (slot, id) in &selected {
+            let want = 151i64 + (*slot as i64 - anchor_src as i64);
+            assert!(want >= 1, "block stayed on the bag");
+            assert_eq!(
+                e.layout.get(&(want as u32)),
+                Some(id),
+                "slot {slot} should sit at {want}"
+            );
+        }
+        let mut ids: Vec<u64> = e.layout.values().copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), e.layout.len(), "no duplicates");
     }
 
 }

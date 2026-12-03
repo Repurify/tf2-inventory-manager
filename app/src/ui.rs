@@ -444,6 +444,12 @@ impl Filters {
         if self.hide_dupes && self.hidden_dupes.contains(&i.id) {
             return false;
         }
+        // MISSING FROM PLAN is a filter like any other: it takes part in `matches`, so the
+        // CURRENT bag gathers what it matches onto the first pages instead of blanking the
+        // non-matching cells in place and leaving the layout intact.
+        if self.missing_only && !self.unplaced_items.contains(&i.id) {
+            return false;
+        }
 
         let text = self.text.to_lowercase();
         if !text.is_empty()
@@ -2649,11 +2655,6 @@ impl App {
                         && item_id
                             .map(|id| self.filters.hidden_dupes.contains(&id))
                             .unwrap_or(false);
-                    let hidden_by_missing_filter = self.filters.missing_only
-                        && !editable
-                        && item_id
-                            .map(|id| !self.filters.unplaced_items.contains(&id))
-                            .unwrap_or(false);
                     // Filters remove items from CURRENT entirely (Minecraft-style), rather
                     // than greying them out. The planned side ignores filters.
                     let hidden_by_filter = !editable
@@ -2661,8 +2662,7 @@ impl App {
                             .and_then(|id| plan.items.iter().find(|i| i.id == id))
                             .map(|i| !self.filters.matches(i))
                             .unwrap_or(false);
-                    let item = if hidden_by_dupe_filter || hidden_by_missing_filter || hidden_by_filter
-                    {
+                    let item = if hidden_by_dupe_filter || hidden_by_filter {
                         None
                     } else {
                         item_id.and_then(|id| plan.items.iter().find(|i| i.id == id))
@@ -2750,7 +2750,10 @@ impl App {
 
                     if (editable || drag_source) && !hidden_by_dupe_filter {
                         let r = resp.clone();
-                        if r.clicked() {
+                        // A greyed-out CURRENT item is already in the plan: clicking it used
+                        // to select it anyway, so a "select the rest" sweep quietly picked up
+                        // items the user could see were unavailable.
+                        if r.clicked() && !dim {
                             let m = ui.input(|i| i.modifiers);
                             // Alt or Ctrl adds/removes one item, Shift selects a range
                             let toggle = m.command || m.ctrl || m.alt;
@@ -3138,7 +3141,7 @@ mod theme_tests {
 }
 #[cfg(test)]
 mod dupe_filter_tests {
-    use super::hidden_duplicate_weapons;
+    use super::{hidden_duplicate_weapons, Filters};
     use crate::pipeline::ItemView;
     use crate::rules::Kind;
 
@@ -3169,6 +3172,8 @@ mod dupe_filter_tests {
             desc: String::new(),
             grade: None,
         }
+
+
     }
 
     /// One copy stays visible and it must be the uncraftable one: those are the copies
@@ -3207,6 +3212,19 @@ mod dupe_filter_tests {
         strange.quality = 11;
         let items = vec![hat, strange];
         assert!(hidden_duplicate_weapons(&items).is_empty());
+    }
+
+    /// MISSING FROM PLAN must filter like the search box: non-matching items are removed and
+    /// the matches gather at the front, instead of the cells going blank in their old places.
+    #[test]
+    fn missing_from_plan_is_a_filter_like_the_others() {
+        let mut f = Filters::default();
+        assert!(f.matches(&item(1, 205, true, true)), "no filter matches everything");
+
+        f.missing_only = true;
+        f.unplaced_items = [2u64].into_iter().collect();
+        assert!(!f.matches(&item(1, 205, true, true)), "in the plan, so filtered out");
+        assert!(f.matches(&item(2, 205, true, true)), "still unplaced, so kept");
     }
 }
 #[cfg(test)]
@@ -3505,5 +3523,4 @@ mod icon_pick_tests {
             }
         }
     }
-
 }

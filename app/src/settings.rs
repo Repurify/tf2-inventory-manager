@@ -32,6 +32,10 @@ pub struct Settings {
     /// both bags at once is what people actually want; tabs are the opt-in
     #[serde(default = "default_layout")]
     pub layout: LayoutMode,
+    /// set once the default flipped to side by side, so an older settings.json that still
+    /// says Tabs is moved over exactly once instead of being respected forever
+    #[serde(default)]
+    pub layout_migrated: bool,
     #[serde(default = "default_overflow")]
     pub overflow: MoveOverflow,
     /// Steam Web API key, used only to resolve custom decal (objector) images. Optional.
@@ -81,6 +85,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             layout: LayoutMode::SideBySide,
+            layout_migrated: true,
             overflow: MoveOverflow::StayOnPage,
             web_api_key: String::new(),
             zoom: default_zoom(),
@@ -99,10 +104,20 @@ pub fn load(path: &Path) -> Settings {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Settings::default();
     };
-    serde_json::from_str(&text).unwrap_or_else(|err| {
+    let mut settings: Settings = serde_json::from_str(&text).unwrap_or_else(|err| {
         eprintln!("[settings] ignoring {}: {err}", path.display());
         Settings::default()
-    })
+    });
+    // One-time move to side by side: a file written before the default flipped still says
+    // Tabs, and the user asked for side by side to be what the app opens in.
+    if !settings.layout_migrated {
+        settings.layout = LayoutMode::SideBySide;
+        settings.layout_migrated = true;
+        if let Err(e) = save(path, &settings) {
+            eprintln!("[settings] could not save the layout migration: {e}");
+        }
+    }
+    settings
 }
 
 pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -132,6 +147,7 @@ mod tests {
             &path,
             &Settings {
                 layout: LayoutMode::SideBySide,
+                layout_migrated: true,
                 overflow: MoveOverflow::Revert,
                 web_api_key: "ABC123".into(),
                 zoom: 1.3,
@@ -161,4 +177,21 @@ mod tests {
         assert_eq!(load(&path).layout, LayoutMode::SideBySide, "the app must still start");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// An old settings.json that still says Tabs is moved to side by side once, then left
+    /// alone: the user asked for side by side to be what the app opens in.
+    #[test]
+    fn an_old_settings_file_is_moved_to_side_by_side_once() {
+        let mut p = std::env::temp_dir();
+        p.push(format!("tf2-sorter-migrate-{}.json", std::process::id()));
+        std::fs::write(&p, r#"{"layout":"Tabs","overflow":"StayOnPage","web_api_key":"","zoom":1.15,"auto_zoom":false,"remember_layout":true,"sharp_text":false}"#).unwrap();
+        let first = load(&p);
+        assert_eq!(first.layout, LayoutMode::SideBySide);
+        assert!(first.layout_migrated);
+        // the file was rewritten, so the next load keeps the choice instead of re-migrating
+        let again = load(&p);
+        assert_eq!(again.layout, LayoutMode::SideBySide);
+        assert!(again.layout_migrated);
+        let _ = std::fs::remove_file(&p);
+    }
+
 }
