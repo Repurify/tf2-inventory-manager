@@ -164,25 +164,27 @@ impl Editor {
             self.select_only(id);
             return;
         };
-        // Items dragged in are in `layout`; items still only in the live bag are not, so a
-        // range that starts or ends on CURRENT has to look at their current slots too.
-        let pos = |e: &Self, want: u64| {
-            e.slot_of(want).or_else(|| {
-                e.current
-                    .iter()
-                    .find(|(_, v)| **v == want)
-                    .map(|(k, _)| *k)
-            })
+        // A shift range lives inside ONE bag. The plan and the live backpack are separate
+        // coordinate spaces - slot 5 of the plan has nothing to do with slot 5 of CURRENT -
+        // and the old code looked the two ends up in either space and then swept BOTH maps
+        // between them. In side-by-side that dragged in everything from the anchor to the
+        // click across the whole bag.
+        let anchor_in_plan = self.layout.values().any(|v| *v == anchor);
+        let space = if anchor_in_plan { &self.layout } else { &self.current };
+        let pos_in = |want: u64| {
+            space
+                .iter()
+                .find(|(_, v)| **v == want)
+                .map(|(slot, _)| *slot)
         };
-        let (Some(a), Some(b)) = (pos(self, anchor), pos(self, id)) else {
+        let (Some(a), Some(b)) = (pos_in(anchor), pos_in(id)) else {
+            // the click is in the other bag: that is a fresh selection, not a range
             self.select_only(id);
             return;
         };
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        let in_range: Vec<u64> = self
-            .layout
+        let in_range: Vec<u64> = space
             .iter()
-            .chain(self.current.iter())
             .filter(|(slot, _)| **slot >= lo && **slot <= hi)
             .map(|(_, item)| *item)
             .filter(|item| visible.map(|v| v.contains(item)).unwrap_or(true))
@@ -1606,6 +1608,36 @@ mod tests {
             assert!(slot.is_some(), "item {id} was placed");
             assert!(!(51..=54).contains(&slot.unwrap()), "it went into free space, not on a crate");
         }
+    }
+
+    /// Side by side, the two bags are different coordinate spaces. A shift range must stay in
+    /// the bag the anchor came from, or it sweeps everything in between in both.
+    #[test]
+    fn a_shift_range_stays_in_the_bag_it_started_in() {
+        let mut e = editor((1..=20u64).map(|i| item(i, 205, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        // CURRENT holds its own copies, at the same slot numbers as the plan
+        e.current = (1..=20u64).map(|i| (i as u32, 1000 + i)).collect();
+        e.select_only(3);
+        e.extend_to(7);
+
+        let mut got: Vec<u64> = e.selection.iter().copied().collect();
+        got.sort();
+        assert_eq!(got, vec![3, 4, 5, 6, 7], "planned ids 3..7 only");
+        assert!(!e.selection.iter().any(|id| *id >= 1000), "nothing from CURRENT");
+    }
+
+    /// Clicking in the other bag is a new selection, not a range across both.
+    #[test]
+    fn a_shift_click_in_the_other_bag_starts_over() {
+        let mut e = editor((1..=20u64).map(|i| item(i, 205, "scout", "primary", true, true)).collect());
+        e.slots = 600;
+        e.current = (1..=20u64).map(|i| (i as u32, 1000 + i)).collect();
+        e.select_only(3);
+        e.extend_to(1005);
+
+        assert_eq!(e.selection.len(), 1, "only the clicked item");
+        assert!(e.selection.contains(&1005));
     }
 
 }
